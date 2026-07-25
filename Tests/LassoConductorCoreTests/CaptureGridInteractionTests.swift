@@ -98,5 +98,46 @@ final class CaptureGridInteractionTests: XCTestCase {
     func testThumbnailAcceptsTheFirstClickThatActivatesAnAccessoryApp() {
         XCTAssertTrue(CaptureGridItemView().acceptsFirstMouse(for: nil))
     }
+
+    func testSpaceAndReturnActivateTheSelectedCapture() {
+        for keyCode: UInt16 in [36, 49, 76] {
+            XCTAssertEqual(
+                CaptureHistoryKeyboardAction.resolve(keyCode: keyCode, modifiers: []),
+                .activateSelection
+            )
+        }
+    }
+
+    func testCommandDeleteRequestsDeletionOfTheCurrentSelection() {
+        for keyCode: UInt16 in [51, 117] {
+            XCTAssertEqual(
+                CaptureHistoryKeyboardAction.resolve(keyCode: keyCode, modifiers: [.command]),
+                .deleteSelection
+            )
+        }
+        for keyCode: UInt16 in [51, 117] {
+            XCTAssertNil(CaptureHistoryKeyboardAction.resolve(keyCode: keyCode, modifiers: []))
+        }
+        XCTAssertNil(CaptureHistoryKeyboardAction.resolve(keyCode: 49, modifiers: [.command]))
+    }
+
+    func testDeletionMeaningFollowsTheSelectedCaptureStates() {
+        XCTAssertEqual(
+            CaptureHistoryDeletionAction.resolve(selectedStates: [.recent, .kept]),
+            .moveToRecentlyDeleted
+        )
+        XCTAssertEqual(
+            CaptureHistoryDeletionAction.resolve(selectedStates: [.recentlyDeleted, .recentlyDeleted]),
+            .erasePermanently
+        )
+        XCTAssertNil(CaptureHistoryDeletionAction.resolve(selectedStates: []))
+    }
+
+    func testCommandASelectsEveryVisibleCapture() {
+        XCTAssertEqual(
+            CaptureHistoryKeyboardAction.resolve(keyCode: 0, modifiers: [.command]),
+            .selectAll
+        )
+    }
 }
 #endif

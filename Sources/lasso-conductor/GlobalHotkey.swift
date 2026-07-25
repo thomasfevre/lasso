@@ -60,9 +60,23 @@ final class GlobalHotkey {
                     MemoryLayout<EventHotKeyID>.size,
                     nil,
                     &eventID)
-                guard status == noErr,
-                      eventID.signature == instance.hotKeyID.signature,
-                      eventID.id == instance.hotKeyID.id else { return noErr }
+                guard status == noErr else { return OSStatus(eventNotHandledErr) }
+                let eventIdentity = GlobalHotkeyRegistrationIdentity(
+                    signature: eventID.signature,
+                    id: eventID.id
+                )
+                let registrationIdentity = GlobalHotkeyRegistrationIdentity(
+                    signature: instance.hotKeyID.signature,
+                    id: instance.hotKeyID.id
+                )
+                guard GlobalHotkeyEventRouting.shouldHandle(
+                    event: eventIdentity,
+                    registration: registrationIdentity
+                ) else {
+                    // Returning noErr here swallows every other registered
+                    // Lasso shortcut before its own handler can receive it.
+                    return OSStatus(eventNotHandledErr)
+                }
                 instance.onFire()
                 return noErr
             },

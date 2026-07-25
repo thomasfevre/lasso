@@ -6,7 +6,7 @@ import LassoConductorCore
 
 /// A native, Photos-inspired overview of the local Capture library. Captures
 /// remain immutable here; selecting one opens the read-only detail inspector.
-final class CaptureHistoryController: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate {
+final class CaptureHistoryController: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate, NSWindowDelegate {
     private enum ExportAction { case save, share }
     private struct Item {
         let capture: Capture
@@ -27,6 +27,15 @@ final class CaptureHistoryController: NSObject, NSCollectionViewDataSource, NSCo
     private var searchField: NSSearchField?
     private var shareButton: LassoButton?
     private var exportButton: LassoButton?
+    private var compactExportButton: LassoButton?
+    private var trashButton: LassoButton?
+    private var undoTrashButton: LassoButton?
+    private var pendingTrashUndoIDs: [Int64] = []
+    private var hideUndoWorkItem: DispatchWorkItem?
+    private weak var zoomOutLabel: NSTextField?
+    private weak var zoomInLabel: NSTextField?
+    private var searchWidthConstraint: NSLayoutConstraint?
+    private var zoomWidthConstraint: NSLayoutConstraint?
     private var emptyStateView: HistoryEmptyStateView?
     private var pendingZoomSide: Double?
     private var zoomUpdateScheduled = false
@@ -46,6 +55,7 @@ final class CaptureHistoryController: NSObject, NSCollectionViewDataSource, NSCo
         self.openExtensionSetup = openExtensionSetup
         self.startCapture = startCapture
         super.init()
+        detail.onLibraryChanged = { [weak self] in self?.reload() }
     }
 
     func show() {
@@ -54,6 +64,19 @@ final class CaptureHistoryController: NSObject, NSCollectionViewDataSource, NSCo
         NSApp.activate(ignoringOtherApps: true)
         window?.center()
         window?.makeKeyAndOrderFront(nil)
+        window?.makeFirstResponder(collection)
+    }
+
+    func toggle() {
+        if NSApp.isActive, window?.isKeyWindow == true {
+            window?.orderOut(nil)
+        } else {
+            show()
+        }
+    }
+
+    func dismissForNewCapture() {
+        window?.orderOut(nil)
     }
 
     private var selectedState: CaptureLibraryState? {
@@ -114,67 +137,111 @@ final class CaptureHistoryController: NSObject, NSCollectionViewDataSource, NSCo
 
     private func buildWindow() {
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 1_000, height: 700),
+            contentRect: NSRect(x: 0, y: 0, width: 1_120, height: 700),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
         panel.title = "Capture History"
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.isMovableByWindowBackground = true
+        panel.hidesOnDeactivate = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.appearance = NSAppearance(named: .darkAqua)
-        panel.minSize = NSSize(width: 620, height: 460)
+        panel.minSize = NSSize(width: 1_000, height: 460)
+        panel.delegate = self
         window = panel
 
         let backdrop = GlassBackdrop()
         panel.contentView = backdrop
-        let wordmark = label("Lasso", font: .systemFont(ofSize: 12, weight: .semibold), color: Glass.faint)
+        let brandIcon = LassoBrandIconView()
         let title = label("Capture history", font: Glass.Font.title(), color: Glass.ink)
         let count = label("", font: Glass.Font.caption(), color: Glass.muted)
         countLabel = count
-        let titleStack = stack([wordmark, title, count], orientation: .vertical, spacing: Glass.Space.xs)
+        let titleCopy = stack([title, count], orientation: .vertical, spacing: 2)
+        let titleStack = stack([brandIcon, titleCopy], orientation: .horizontal, spacing: Glass.Space.sm)
+        titleStack.alignment = .centerY
 
         let zoomOut = label("−", font: .systemFont(ofSize: 16, weight: .medium), color: Glass.muted)
         let zoomIn = label("+", font: .systemFont(ofSize: 16, weight: .medium), color: Glass.muted)
+        zoomOutLabel = zoomOut
+        zoomInLabel = zoomIn
         let state = NSPopUpButton(frame: .zero, pullsDown: false)
         state.addItems(withTitles: ["All active", "Recents", "Kept", "Recently Deleted"])
         state.target = self
-        state.action = #selector(changeFilter)
+        state.action = #selector(changeLibraryFilter)
         statePopup = state
         let tag = NSPopUpButton(frame: .zero, pullsDown: false)
         tag.addItem(withTitle: "All tags")
         tag.target = self
-        tag.action = #selector(changeFilter)
+        tag.action = #selector(changeLibraryFilter)
         tagPopup = tag
         let search = NSSearchField()
         search.placeholderString = "Search captures"
         search.sendsSearchStringImmediately = true
         search.target = self
-        search.action = #selector(changeFilter)
+        search.action = #selector(changeSearch)
         search.translatesAutoresizingMaskIntoConstraints = false
-        search.widthAnchor.constraint(equalToConstant: 190).isActive = true
+        let searchWidth = search.widthAnchor.constraint(equalToConstant: 190)
+        searchWidth.isActive = true
+        searchWidthConstraint = searchWidth
         searchField = search
         let slider = NSSlider(value: 174, minValue: 120, maxValue: 286, target: self, action: #selector(changeZoom))
         slider.isContinuous = true
         slider.translatesAutoresizingMaskIntoConstraints = false
-        slider.widthAnchor.constraint(equalToConstant: 120).isActive = true
+        let zoomWidth = slider.widthAnchor.constraint(equalToConstant: 120)
+        zoomWidth.isActive = true
+        zoomWidthConstraint = zoomWidth
+        slider.toolTip = "Thumbnail size"
+        slider.setAccessibilityLabel("Thumbnail size")
         zoomSlider = slider
         let share = LassoButton("", symbolName: "square.and.arrow.up", accessibilityLabel: "Share selected captures",
                                 kind: .secondary) { [weak self] in self?.exportSelection(.share) }
         let export = LassoButton("Export", kind: .primary) { [weak self] in self?.exportSelection(.save) }
+        export.toolTip = "Export selected captures"
+        export.setAccessibilityLabel("Export selected captures")
+        let compactExport = LassoButton(
+            "",
+            symbolName: "square.and.arrow.down",
+            accessibilityLabel: "Export selected captures",
+            kind: .secondary
+        ) { [weak self] in self?.exportSelection(.save) }
+        compactExport.isHidden = true
+        let trash = LassoButton("", symbolName: "trash", accessibilityLabel: "Delete selected captures",
+                                kind: .destructive) { [weak self] in self?.deleteSelection() }
+        let undoTrash = LassoButton(
+            "Undo",
+            symbolName: "arrow.uturn.backward",
+            accessibilityLabel: "Undo moving captures to Recently Deleted",
+            kind: .secondary
+        ) { [weak self] in self?.undoMoveToTrash() }
         let extensionSetup = LassoButton("", symbolName: "puzzlepiece.extension", accessibilityLabel: "Set up browser extension",
                                          kind: .plain) { [weak self] in self?.openExtensionSetup() }
         let settings = LassoButton("", symbolName: "gearshape", accessibilityLabel: "Open settings",
                                    kind: .plain) { [weak self] in self?.openSettings() }
         shareButton = share
         exportButton = export
+        compactExportButton = compactExport
+        trashButton = trash
+        undoTrashButton = undoTrash
+        trash.isHidden = true
+        undoTrash.isHidden = true
         let headerSpacer = NSView()
         headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         // The system titlebar already owns closing. Keeping navigation actions
         // here lets Settings remain the top-right control without crowding the
         // library tools.
-        let header = stack([titleStack, headerSpacer, state, tag, search, zoomOut, slider, zoomIn, share, export, extensionSetup, settings], orientation: .horizontal, spacing: Glass.Space.sm)
+        let filters = stack([state, tag], orientation: .horizontal, spacing: Glass.Space.xs)
+        let zoom = stack([zoomOut, slider, zoomIn], orientation: .horizontal, spacing: Glass.Space.xs)
+        let selectionActions = stack(
+            [undoTrash, share, export, compactExport, trash],
+            orientation: .horizontal,
+            spacing: Glass.Space.xs
+        )
+        let utilities = stack([extensionSetup, settings], orientation: .horizontal, spacing: Glass.Space.xs)
+        for group in [filters, zoom, selectionActions, utilities] { group.alignment = .centerY }
+        let header = stack([titleStack, headerSpacer, filters, search, zoom, selectionActions, utilities],
+                           orientation: .horizontal, spacing: Glass.Space.sm)
         header.alignment = .centerY
 
         let layout = NSCollectionViewFlowLayout()
@@ -195,6 +262,8 @@ final class CaptureHistoryController: NSObject, NSCollectionViewDataSource, NSCo
                             withIdentifier: CaptureDayHeader.identifier)
         self.collection = collection
         collection.onActivateSelection = { [weak self] in self?.openSelectedCapture() }
+        collection.onSelectAll = { [weak self] in self?.selectAllCaptures() }
+        collection.onDeleteSelection = { [weak self] in self?.deleteSelection() }
 
         let scroll = NSScrollView()
         scroll.drawsBackground = false
@@ -233,13 +302,35 @@ final class CaptureHistoryController: NSObject, NSCollectionViewDataSource, NSCo
             gridCard.widthAnchor.constraint(equalTo: root.widthAnchor),
             gridCard.heightAnchor.constraint(greaterThanOrEqualToConstant: 280),
         ])
+        updateHeaderDensity()
     }
 
     @objc private func changeZoom() {
         pendingZoomSide = zoomSlider?.doubleValue
         scheduleZoomUpdate()
     }
-    @objc private func changeFilter() { reload() }
+    @objc private func changeLibraryFilter() {
+        reload()
+        window?.makeFirstResponder(collection)
+    }
+
+    @objc private func changeSearch() {
+        reload()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        updateHeaderDensity()
+    }
+
+    private func updateHeaderDensity() {
+        let compact = (window?.contentView?.bounds.width ?? 1_120) < 1_080
+        zoomOutLabel?.isHidden = compact
+        zoomInLabel?.isHidden = compact
+        exportButton?.isHidden = compact
+        compactExportButton?.isHidden = !compact
+        searchWidthConstraint?.constant = compact ? 145 : 190
+        zoomWidthConstraint?.constant = compact ? 76 : 120
+    }
 
     private func updateEmptyState() {
         guard let emptyStateView else { return }
@@ -274,6 +365,7 @@ final class CaptureHistoryController: NSObject, NSCollectionViewDataSource, NSCo
         statePopup?.selectItem(at: 0)
         tagPopup?.selectItem(at: 0)
         reload()
+        window?.makeFirstResponder(collection)
     }
 
     private func refreshStatePopup(store: Store) throws {
@@ -360,10 +452,31 @@ final class CaptureHistoryController: NSObject, NSCollectionViewDataSource, NSCo
     }
 
     private func updateActionButtons() {
-        let enabled = collection?.selectionIndexPaths.isEmpty == false
-        for button in [shareButton, exportButton].compactMap({ $0 }) {
+        let selectedCaptures = selectedCaptures()
+        let enabled = !selectedCaptures.isEmpty
+        for button in [shareButton, exportButton, compactExportButton].compactMap({ $0 }) {
             button.isEnabled = enabled
         }
+        let deletionAction = CaptureHistoryDeletionAction.resolve(
+            selectedStates: selectedCaptures.map(\.libraryState)
+        )
+        let count = selectedCaptures.count
+        let trashDescription: String
+        switch deletionAction {
+        case .erasePermanently:
+            trashDescription = count == 1
+                ? "Permanently erase 1 capture"
+                : "Permanently erase \(count) captures"
+        case .moveToRecentlyDeleted:
+            trashDescription = count == 1
+                ? "Move 1 capture to Recently Deleted"
+                : "Move \(count) captures to Recently Deleted"
+        case nil:
+            trashDescription = "Delete selected captures"
+        }
+        trashButton?.setSymbol("trash", accessibilityLabel: trashDescription)
+        trashButton?.isEnabled = deletionAction != nil
+        trashButton?.isHidden = deletionAction == nil
     }
 
     func collectionView(_ collectionView: NSCollectionView,
@@ -385,9 +498,128 @@ final class CaptureHistoryController: NSObject, NSCollectionViewDataSource, NSCo
         guard let indexPath = collection?.selectionIndexPaths.sorted(by: {
             ($0.section, $0.item) < ($1.section, $1.item)
         }).first,
-              indexPath.section < dayGroups.count,
-              indexPath.item < dayGroups[indexPath.section].items.count else { return }
-        detail.show(captureID: dayGroups[indexPath.section].items[indexPath.item].capture.id)
+              let capture = capture(at: indexPath) else { return }
+        detail.show(captureID: capture.id)
+    }
+
+    private func selectAllCaptures() {
+        guard let collection else { return }
+        collection.selectionIndexPaths = Set(
+            dayGroups.indices.flatMap { section in
+                dayGroups[section].items.indices.map { IndexPath(item: $0, section: section) }
+            }
+        )
+        selectionDidChange(in: collection)
+    }
+
+    private func deleteSelection() {
+        let selected = selectedCaptures()
+        guard let action = CaptureHistoryDeletionAction.resolve(
+            selectedStates: selected.map(\.libraryState)
+        ) else {
+            NSSound.beep()
+            return
+        }
+        switch action {
+        case .moveToRecentlyDeleted:
+            moveSelectionToTrash(selected)
+        case .erasePermanently:
+            permanentlyEraseSelection(selected)
+        }
+    }
+
+    private func moveSelectionToTrash(_ captures: [Capture]) {
+        var movedIDs: [Int64] = []
+        do {
+            let store = try Store(
+                directory: Store.defaultDirectory(),
+                retention: LibraryPreferences.retention
+            )
+            for capture in captures {
+                try store.moveToTrash(id: capture.id)
+                movedIDs.append(capture.id)
+            }
+            showTrashUndo(for: movedIDs)
+            reload()
+        } catch {
+            // A partial multi-selection can still have changed the library.
+            // Refresh first so the grid never presents stale rows behind the error.
+            showTrashUndo(for: movedIDs)
+            reload()
+            let alert = NSAlert(error: error)
+            alert.runModal()
+        }
+    }
+
+    private func showTrashUndo(for captureIDs: [Int64]) {
+        guard !captureIDs.isEmpty else { return }
+        hideUndoWorkItem?.cancel()
+        pendingTrashUndoIDs = captureIDs
+        let description = captureIDs.count == 1
+            ? "Undo moving 1 capture to Recently Deleted"
+            : "Undo moving \(captureIDs.count) captures to Recently Deleted"
+        undoTrashButton?.setSymbol("arrow.uturn.backward", accessibilityLabel: description)
+        undoTrashButton?.isHidden = false
+
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.clearTrashUndo()
+        }
+        hideUndoWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: workItem)
+    }
+
+    private func undoMoveToTrash() {
+        let captureIDs = pendingTrashUndoIDs
+        guard !captureIDs.isEmpty else { return }
+        hideUndoWorkItem?.cancel()
+        do {
+            let store = try Store(
+                directory: Store.defaultDirectory(),
+                retention: LibraryPreferences.retention
+            )
+            for captureID in captureIDs { try store.restore(id: captureID) }
+            clearTrashUndo()
+            reload()
+        } catch {
+            clearTrashUndo()
+            reload()
+            let alert = NSAlert(error: error)
+            alert.runModal()
+        }
+    }
+
+    private func clearTrashUndo() {
+        pendingTrashUndoIDs = []
+        hideUndoWorkItem = nil
+        undoTrashButton?.isHidden = true
+    }
+
+    private func permanentlyEraseSelection(_ captures: [Capture]) {
+        let count = captures.count
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = count == 1
+            ? "Erase this capture permanently?"
+            : "Erase \(count) captures permanently?"
+        alert.informativeText = count == 1
+            ? "This immediately deletes the capture and its file. This cannot be undone."
+            : "This immediately deletes the captures and their files. This cannot be undone."
+        alert.addButton(withTitle: "Erase Permanently")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        do {
+            let store = try Store(
+                directory: Store.defaultDirectory(),
+                retention: LibraryPreferences.retention
+            )
+            for capture in captures { try store.permanentlyErase(id: capture.id) }
+            reload()
+        } catch {
+            reload()
+            let errorAlert = NSAlert(error: error)
+            errorAlert.runModal()
+        }
     }
 
     private func refreshSelectionAppearance(in collection: NSCollectionView) {
@@ -405,12 +637,7 @@ final class CaptureHistoryController: NSObject, NSCollectionViewDataSource, NSCo
 
     private func exportSelection(_ action: ExportAction) {
         guard let collection else { return }
-        let selectedCaptures = collection.selectionIndexPaths.sorted(by: {
-            ($0.section, $0.item) < ($1.section, $1.item)
-        }).compactMap { indexPath -> Capture? in
-            guard indexPath.section < dayGroups.count, indexPath.item < dayGroups[indexPath.section].items.count else { return nil }
-            return dayGroups[indexPath.section].items[indexPath.item].capture
-        }
+        let selectedCaptures = selectedCaptures()
         guard !selectedCaptures.isEmpty else {
             let alert = NSAlert(); alert.messageText = "Select one or more captures first"; alert.runModal(); return
         }
@@ -448,6 +675,18 @@ final class CaptureHistoryController: NSObject, NSCollectionViewDataSource, NSCo
         guard unavailable > 0 else { return captures }
         let images = unavailable == 1 ? "1 image unavailable" : "\(unavailable) images unavailable"
         return "\(captures) · \(images)"
+    }
+
+    private func capture(at indexPath: IndexPath) -> Capture? {
+        guard indexPath.section < dayGroups.count,
+              indexPath.item < dayGroups[indexPath.section].items.count else { return nil }
+        return dayGroups[indexPath.section].items[indexPath.item].capture
+    }
+
+    private func selectedCaptures() -> [Capture] {
+        collection?.selectionIndexPaths.sorted(by: {
+            ($0.section, $0.item) < ($1.section, $1.item)
+        }).compactMap(capture(at:)) ?? []
     }
 
     private func label(_ string: String, font: NSFont, color: NSColor) -> NSTextField {
@@ -526,7 +765,7 @@ private final class CaptureThumbnailView: CaptureGridItemView {
         super.init(frame: frameRect)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityHelp("Select this capture. Press Return to open it.")
+        setAccessibilityHelp("Select this capture. Press Space or Return to open it.")
 
         selectionBadge.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .bold))
@@ -615,13 +854,23 @@ private final class CaptureThumbnailView: CaptureGridItemView {
 
 private final class HistoryCollectionView: NSCollectionView {
     var onActivateSelection: (() -> Void)?
+    var onSelectAll: (() -> Void)?
+    var onDeleteSelection: (() -> Void)?
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36 || event.keyCode == 76 {
+        switch CaptureHistoryKeyboardAction.resolve(
+            keyCode: event.keyCode,
+            modifiers: event.modifierFlags
+        ) {
+        case .activateSelection:
             onActivateSelection?()
-            return
+        case .selectAll:
+            onSelectAll?()
+        case .deleteSelection:
+            onDeleteSelection?()
+        case nil:
+            super.keyDown(with: event)
         }
-        super.keyDown(with: event)
     }
 }
 

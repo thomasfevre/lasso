@@ -24,7 +24,11 @@ final class OnboardingSmokeApp: NSObject, NSApplicationDelegate {
             updateHotkey: { _ in true }
         )
         self.onboarding = onboarding
-        onboarding.show()
+        if screen == "extension" {
+            onboarding.showExtensionSetup()
+        } else {
+            onboarding.show()
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             self?.prepareScreen()
         }
@@ -34,6 +38,10 @@ final class OnboardingSmokeApp: NSObject, NSApplicationDelegate {
         guard let window = NSApp.windows.first(where: { $0.isVisible }),
               let content = window.contentView else {
             fail("Onboarding window did not open")
+        }
+        guard let brandIcon = descendants(of: LassoBrandIconView.self, in: content).first,
+              brandIcon.image != nil else {
+            fail("Onboarding did not render the Lasso brand icon")
         }
         switch screen {
         case "welcome":
@@ -48,6 +56,19 @@ final class OnboardingSmokeApp: NSObject, NSApplicationDelegate {
                 guard let self, let content else { return }
                 self.capture(content)
             }
+        case "extension":
+            let labels = descendants(of: NSTextField.self, in: content).map(\.stringValue)
+            guard labels.contains("chrome://extensions/"),
+                  let copy = descendants(of: NSButton.self, in: content)
+                    .first(where: { $0.title == "Copy URL" }) else {
+                fail("Extension setup did not render a copyable Chrome URL")
+            }
+            copy.performClick(nil)
+            guard NSPasteboard.general.string(forType: .string) == "chrome://extensions/",
+                  copy.title == "Copied" else {
+                fail("Chrome URL copy action did not update the pasteboard")
+            }
+            capture(content)
         default:
             fail("Unsupported onboarding screen: \(screen)")
         }
@@ -75,6 +96,7 @@ final class OnboardingSmokeApp: NSObject, NSApplicationDelegate {
 final class CaptureHistorySmokeApp: NSObject, NSApplicationDelegate {
     static let environmentKey = "LASSO_UI_SMOKE_DOUBLE_CLICK"
     static let detailScreenshotEnvironmentKey = "LASSO_UI_SMOKE_DETAIL_SCREENSHOT"
+    static let selectionScreenshotEnvironmentKey = "LASSO_UI_SMOKE_HISTORY_SELECTION_SCREENSHOT"
     static let missingImageEnvironmentKey = "LASSO_UI_SMOKE_MISSING_IMAGE"
     private static let outputPrefix = "LASSO_UI_SMOKE_DOUBLE_CLICK"
 
@@ -86,6 +108,9 @@ final class CaptureHistorySmokeApp: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if ProcessInfo.processInfo.environment[Self.missingImageEnvironmentKey] == "1" {
+            guard SmokeStoreSafety.hasTemporaryOverride() else {
+                fail("Missing-image smoke requires a temporary LASSO_STORE_DIR")
+            }
             prepareMissingImageFixture()
         }
         let history = CaptureHistoryController(
@@ -116,6 +141,7 @@ final class CaptureHistorySmokeApp: NSObject, NSApplicationDelegate {
 
     private func dispatchDoubleClick() {
         guard let historyWindow = NSApp.windows.first(where: { $0.title == "Capture History" }),
+              let historyContent = historyWindow.contentView,
               let collection = descendant(of: NSCollectionView.self, in: historyWindow.contentView),
               collection.numberOfSections > 0,
               collection.numberOfItems(inSection: 0) >= 2,
@@ -140,13 +166,42 @@ final class CaptureHistorySmokeApp: NSObject, NSApplicationDelegate {
         }
         let shareEnabled = utilityIcons.first(where: { $0.toolTip == "Share selected captures" })?.isEnabled == true
         let exportEnabled = actions.first(where: { $0.title == "Export" })?.isEnabled == true
+        let trash = actions.first(where: { $0.toolTip == "Move 2 captures to Recently Deleted" })
+        let brandIcon = descendants(of: LassoBrandIconView.self, in: historyWindow.contentView).first
+        let visibleHeaderActionLabels = [
+            "Share selected captures",
+            "Export selected captures",
+            "Move 2 captures to Recently Deleted",
+            "Set up browser extension",
+            "Open settings",
+        ]
+        let visibleHeaderActionFrames = actions
+            .filter { !$0.isHidden && visibleHeaderActionLabels.contains($0.toolTip ?? "") }
+            .map { $0.convert($0.bounds, to: historyContent) }
         guard collection.selectionIndexPaths.count == 2,
               shareEnabled,
               exportEnabled,
+              trash?.isEnabled == true,
+              trash?.isHidden == false,
+              brandIcon?.image != nil,
+              visibleHeaderActionFrames.count == visibleHeaderActionLabels.count,
+              visibleHeaderActionFrames.allSatisfy({ historyContent.bounds.contains($0) }),
               utilityIcons.count == 3,
               utilityIcons.allSatisfy({ abs($0.bounds.width - 36) < 0.01 && abs($0.bounds.height - 36) < 0.01 }) else {
-            fail("Selection=\(collection.selectionIndexPaths), Share=\(shareEnabled), Export=\(exportEnabled)")
+            let headerContained = visibleHeaderActionFrames.allSatisfy {
+                historyContent.bounds.contains($0)
+            }
+            let utilitySizes = utilityIcons.map { $0.bounds.size }
+            fail(
+                "Selection=\(collection.selectionIndexPaths), Share=\(shareEnabled), Export=\(exportEnabled), " +
+                "Trash=\(String(describing: trash)), HeaderActions=\(visibleHeaderActionFrames.count), " +
+                "HeaderContained=\(headerContained), UtilityIcons=\(utilityIcons.count), UtilitySizes=\(utilitySizes)"
+            )
         }
+        if let error = SmokeScreenshot.writeIfRequested(
+            of: historyWindow.contentView,
+            environmentKey: Self.selectionScreenshotEnvironmentKey
+        ) { fail(error) }
         let thumbnails = descendants(of: CaptureGridItemView.self, in: historyWindow.contentView)
         guard thumbnails.count >= 2,
               thumbnails.allSatisfy({ $0.isAccessibilityElement() && $0.accessibilityRole() == .button }),
@@ -170,14 +225,16 @@ final class CaptureHistorySmokeApp: NSObject, NSApplicationDelegate {
         sendClick(to: historyWindow, point: blankPoint, modifiers: [], clickCount: 1, eventNumber: 3)
         guard collection.selectionIndexPaths.isEmpty,
               utilityIcons.first(where: { $0.toolTip == "Share selected captures" })?.isEnabled == false,
-              actions.first(where: { $0.title == "Export" })?.isEnabled == false else {
+              actions.first(where: { $0.title == "Export" })?.isEnabled == false,
+              trash?.isHidden == true else {
             fail("Share or Export remained enabled after clicking empty History space")
         }
         sendClick(to: historyWindow, point: firstPoint, modifiers: [], clickCount: 1, eventNumber: 4)
         sendClick(to: historyWindow, point: firstPoint, modifiers: [.command], clickCount: 1, eventNumber: 5)
         guard collection.selectionIndexPaths.isEmpty,
               utilityIcons.first(where: { $0.toolTip == "Share selected captures" })?.isEnabled == false,
-              actions.first(where: { $0.title == "Export" })?.isEnabled == false else {
+              actions.first(where: { $0.title == "Export" })?.isEnabled == false,
+              trash?.isHidden == true else {
             fail("Share or Export remained enabled after Command-click deselection")
         }
         sendClick(to: historyWindow, point: firstPoint, modifiers: [], clickCount: 1, eventNumber: 6)
@@ -222,7 +279,11 @@ final class CaptureHistorySmokeApp: NSObject, NSApplicationDelegate {
                 .contentTintColor?
                 .usingColorSpace(.deviceRGB)
                 .map { $0.redComponent > $0.greenComponent && $0.redComponent > $0.blueComponent } == true
-            guard iconButtons.count == expectedIconLabels.count, nonCircularFrames.isEmpty, trashIsRed else {
+            let brandIcon = self.descendants(of: LassoBrandIconView.self, in: detailWindow.contentView).first
+            guard iconButtons.count == expectedIconLabels.count,
+                  nonCircularFrames.isEmpty,
+                  trashIsRed,
+                  brandIcon?.image != nil else {
                 self.fail("Icon buttons are not 36 x 36: \(iconButtons.map(\.bounds))")
             }
             guard let copyButton = self.descendants(of: NSButton.self, in: detailWindow.contentView)
@@ -252,15 +313,7 @@ final class CaptureHistorySmokeApp: NSObject, NSApplicationDelegate {
     }
 
     private func verifyEmptyState() {
-        let environment = ProcessInfo.processInfo.environment
-        guard let override = environment["LASSO_STORE_DIR"], !override.isEmpty else {
-            fail("Empty-state smoke requires a temporary LASSO_STORE_DIR")
-        }
-        let candidatePath = URL(fileURLWithPath: override)
-            .standardizedFileURL.resolvingSymlinksInPath().path
-        let temporaryPath = FileManager.default.temporaryDirectory
-            .standardizedFileURL.resolvingSymlinksInPath().path
-        guard candidatePath.hasPrefix(temporaryPath + "/") else {
+        guard SmokeStoreSafety.hasTemporaryOverride() else {
             fail("Empty-state smoke requires a temporary LASSO_STORE_DIR")
         }
         do {
@@ -328,6 +381,537 @@ final class CaptureHistorySmokeApp: NSObject, NSApplicationDelegate {
     }
 }
 
+/// Debug-only regression harness for native History interactions that need the
+/// real AppKit responder chain. Each mode is isolated so one failing behavior
+/// cannot hide the signal for another.
+final class HistoryUXSmokeApp: NSObject, NSApplicationDelegate {
+    static let environmentKey = "LASSO_UI_SMOKE_HISTORY_UX"
+    private static let outputPrefix = "LASSO_UI_SMOKE_HISTORY_UX"
+
+    private let mode: String
+    private let detail = CaptureDetailController()
+    private var history: CaptureHistoryController?
+    private var onboarding: OnboardingController?
+    private var focusWindow: NSWindow?
+    private var conductor: ConductorApp?
+
+    init(mode: String) {
+        self.mode = mode
+        super.init()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let destructiveModes = Set([
+            "command-delete",
+            "bulk-delete",
+            "recently-deleted-permanent-delete",
+            "detail-delete",
+        ])
+        if destructiveModes.contains(mode), !SmokeStoreSafety.hasTemporaryOverride() {
+            fail("\(mode) smoke requires a temporary LASSO_STORE_DIR")
+        }
+        switch mode {
+        case "capture-border": exerciseCaptureEncoding()
+        case "button-pointer": exerciseButtonPointer()
+        case "capture-window-lifecycle": exerciseCaptureWindowLifecycle()
+        case "space-preview", "command-delete", "bulk-delete", "recently-deleted-permanent-delete",
+             "compact-header", "detail-delete", "setup":
+            showHistory()
+        default:
+            fail("Unknown mode: \(mode)")
+        }
+    }
+
+    private func exerciseCaptureWindowLifecycle() {
+        let conductor = ConductorApp()
+        self.conductor = conductor
+        let showHistory = NSSelectorFromString("showCaptureHistory")
+        let toggleHistory = NSSelectorFromString("toggleCaptureHistory")
+        let startCapture = NSSelectorFromString("startCaptureFromMenu")
+        guard conductor.responds(to: showHistory),
+              conductor.responds(to: toggleHistory),
+              conductor.responds(to: startCapture) else {
+            fail("Could not reach the production History and capture actions")
+        }
+        conductor.perform(showHistory)
+        schedule(after: 0.2) {
+            guard let historyWindow = NSApp.windows.first(where: { $0.title == "Capture History" }) else {
+                self.fail("The production History action did not create its window")
+            }
+            historyWindow.orderOut(nil)
+            guard conductor.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false),
+                  historyWindow.isVisible else {
+                self.fail("Reopening Lasso did not present Capture History")
+            }
+            self.schedule(after: 0.1) {
+                conductor.perform(toggleHistory)
+                guard !historyWindow.isVisible else {
+                    self.fail("The History shortcut did not hide the frontmost History window")
+                }
+                conductor.perform(toggleHistory)
+                guard historyWindow.isVisible else {
+                    self.fail("The History shortcut did not restore the History window")
+                }
+                let remainsVisibleWhenInactive = !historyWindow.hidesOnDeactivate
+                conductor.perform(startCapture)
+                self.schedule(after: 0.1) {
+                    guard remainsVisibleWhenInactive else {
+                        self.fail("History is configured to disappear when Lasso becomes inactive")
+                    }
+                    guard !historyWindow.isVisible else {
+                        self.fail("Starting a capture left History visible behind the overlay")
+                    }
+                    self.pass()
+                }
+            }
+        }
+    }
+
+    private func showHistory() {
+        if mode == "recently-deleted-permanent-delete" {
+            do {
+                let store = try Store(directory: Store.defaultDirectory())
+                for capture in try store.recent(limit: 100) {
+                    try store.moveToTrash(id: capture.id)
+                }
+            } catch {
+                fail("Could not prepare Recently Deleted: \(error)")
+            }
+        }
+        let onboarding = OnboardingController(
+            relay: nil,
+            activeHotkey: { .defaultCapture },
+            updateHotkey: { _ in true }
+        )
+        self.onboarding = onboarding
+        let history = CaptureHistoryController(
+            detail: detail,
+            openExtensionSetup: { onboarding.showExtensionSetup() }
+        )
+        self.history = history
+        history.show()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            if self.mode == "recently-deleted-permanent-delete" {
+                guard let historyWindow = NSApp.windows.first(where: { $0.title == "Capture History" }),
+                      let state = self.descendants(of: NSPopUpButton.self, in: historyWindow.contentView)
+                        .first(where: { $0.itemTitles.contains(where: { $0.hasPrefix("Recently Deleted (") }) })
+                else {
+                    self.fail("History did not render its library filter")
+                }
+                state.selectItem(at: 3)
+                guard let action = state.action else {
+                    self.fail("History library filter has no action")
+                }
+                _ = NSApp.sendAction(action, to: state.target, from: state)
+                self.schedule(after: 0.2) { self.exerciseHistory() }
+            } else {
+                self.exerciseHistory()
+            }
+        }
+    }
+
+    private func exerciseHistory() {
+        guard let historyWindow = NSApp.windows.first(where: { $0.title == "Capture History" }),
+              let collection = descendant(of: NSCollectionView.self, in: historyWindow.contentView),
+              collection.numberOfSections > 0,
+              collection.numberOfItems(inSection: 0) > 0,
+              let first = collection.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)) else {
+            fail("History did not render a capture")
+        }
+        if mode == "recently-deleted-permanent-delete" {
+            exercisePermanentBulkDelete(historyWindow: historyWindow, collection: collection)
+            return
+        }
+        let firstPoint = collection.convert(
+            NSPoint(x: first.frame.midX, y: first.frame.midY),
+            to: nil
+        )
+        sendClick(to: historyWindow, point: firstPoint, clickCount: 1)
+        guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] else {
+            fail("History did not select the first capture")
+        }
+
+        switch mode {
+        case "space-preview":
+            sendKey(to: historyWindow, keyCode: 49, characters: " ", modifiers: [])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                guard NSApp.windows.contains(where: {
+                    $0.isVisible && $0.title.hasPrefix("Capture ") && $0.title != "Capture History"
+                }) else {
+                    self.fail("Space did not open the selected capture")
+                }
+                self.pass()
+            }
+        case "command-delete":
+            guard let captureID = selectedCaptureID() else { fail("Could not identify selected capture") }
+            sendKey(to: historyWindow, keyCode: 51, characters: "\u{7f}", modifiers: [.command])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                do {
+                    let store = try Store(directory: Store.defaultDirectory(), access: .reader)
+                    let hasVisibleItems = (0..<collection.numberOfSections)
+                        .contains(where: { collection.numberOfItems(inSection: $0) > 0 })
+                    guard try store.capture(id: captureID)?.libraryState == .recentlyDeleted,
+                          !hasVisibleItems else {
+                        self.fail("Command-Delete did not move and remove the selected capture")
+                    }
+                    guard let undo = self.descendants(of: NSButton.self, in: historyWindow.contentView)
+                        .first(where: { $0.toolTip == "Undo moving 1 capture to Recently Deleted" }),
+                          !undo.isHidden,
+                          undo.isEnabled else {
+                        self.fail("Moving a capture did not expose a brief non-modal Undo")
+                    }
+                    undo.performClick(nil)
+                    self.schedule(after: 0.15) {
+                        do {
+                            let reader = try Store(directory: Store.defaultDirectory(), access: .reader)
+                            guard try reader.capture(id: captureID)?.libraryState == .recent else {
+                                self.fail("Undo did not restore the moved capture")
+                            }
+                            self.pass()
+                        } catch {
+                            self.fail("Could not verify History Undo: \(error)")
+                        }
+                    }
+                } catch { self.fail("Could not verify Command-Delete: \(error)") }
+            }
+        case "bulk-delete":
+            guard collection.numberOfItems(inSection: 0) > 1,
+                  let second = collection.layoutAttributesForItem(at: IndexPath(item: 1, section: 0)) else {
+                fail("Bulk delete requires two captures")
+            }
+            let secondPoint = collection.convert(
+                NSPoint(x: second.frame.midX, y: second.frame.midY),
+                to: nil
+            )
+            sendClick(to: historyWindow, point: secondPoint, modifiers: [.command], clickCount: 1, eventNumber: 2)
+            guard collection.selectionIndexPaths.count == 2,
+                  let trash = descendants(of: NSButton.self, in: historyWindow.contentView)
+                    .first(where: { $0.toolTip == "Move 2 captures to Recently Deleted" }),
+                  trash.isEnabled,
+                  !trash.isHidden else {
+                fail("History did not expose bulk delete for two selected captures")
+            }
+            let captureIDs: [Int64]
+            do {
+                captureIDs = try Store(directory: Store.defaultDirectory(), access: .reader)
+                    .recent(limit: 2).map(\.id)
+            } catch {
+                fail("Could not read captures before bulk delete: \(error)")
+            }
+            trash.performClick(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                do {
+                    let store = try Store(directory: Store.defaultDirectory(), access: .reader)
+                    let states = try captureIDs.compactMap { try store.capture(id: $0)?.libraryState }
+                    let hasVisibleItems = (0..<collection.numberOfSections)
+                        .contains(where: { collection.numberOfItems(inSection: $0) > 0 })
+                    guard states.count == 2,
+                          states.allSatisfy({ $0 == .recentlyDeleted }),
+                          !hasVisibleItems else {
+                        self.fail("Bulk delete did not move and remove both selected captures")
+                    }
+                    self.pass()
+                } catch { self.fail("Could not verify bulk delete: \(error)") }
+            }
+        case "compact-header":
+            let currentFrame = historyWindow.frame
+            historyWindow.setFrame(
+                NSRect(x: currentFrame.minX, y: currentFrame.minY, width: 1_000, height: currentFrame.height),
+                display: true
+            )
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                let buttons = self.descendants(of: NSButton.self, in: historyWindow.contentView)
+                let labeledExport = buttons.first(where: { $0.title == "Export" })
+                let compactExport = buttons.first(where: {
+                    $0.title.isEmpty && $0.toolTip == "Export selected captures"
+                })
+                let labels = self.descendants(of: NSTextField.self, in: historyWindow.contentView)
+                let visibleZoomLabels = labels.contains(where: {
+                    ($0.stringValue == "−" || $0.stringValue == "+") && !$0.isHidden
+                })
+                let contentBounds = historyWindow.contentView?.bounds ?? .zero
+                let clippedButton = buttons.first(where: { button in
+                    guard !button.isHidden, let superview = button.superview else { return false }
+                    let frame = superview.convert(button.frame, to: historyWindow.contentView)
+                    return frame.minX < contentBounds.minX || frame.maxX > contentBounds.maxX
+                })
+                guard labeledExport?.isHidden == true,
+                      compactExport?.isHidden == false,
+                      compactExport?.isEnabled == true,
+                      !visibleZoomLabels,
+                      clippedButton == nil else {
+                    self.fail("Compact History header did not adapt to a 1000-point window")
+                }
+                self.pass()
+            }
+        case "detail-delete":
+            sendClick(to: historyWindow, point: firstPoint, clickCount: 2, eventNumber: 2)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                self.exerciseDetailDelete(collection: collection)
+            }
+        case "setup":
+            exerciseSetupFromInactiveHistory(historyWindow)
+        default:
+            fail("Unexpected history mode")
+        }
+    }
+
+    private func exercisePermanentBulkDelete(
+        historyWindow: NSWindow,
+        collection: NSCollectionView
+    ) {
+        let captureIDs: [Int64]
+        do {
+            captureIDs = try Store(directory: Store.defaultDirectory(), access: .reader)
+                .captures(in: .recentlyDeleted).map(\.id)
+        } catch {
+            fail("Could not read Recently Deleted before permanent erase: \(error)")
+        }
+        guard captureIDs.count > 1 else {
+            fail("Permanent bulk delete requires at least two captures")
+        }
+
+        guard historyWindow.firstResponder === collection else {
+            fail("Recently Deleted did not return keyboard focus to the capture grid")
+        }
+        sendKey(to: historyWindow, keyCode: 0, characters: "a", modifiers: [.command])
+        guard collection.selectionIndexPaths.count == captureIDs.count,
+              let trash = descendants(of: NSButton.self, in: historyWindow.contentView)
+                .first(where: { $0.toolTip == "Permanently erase \(captureIDs.count) captures" }),
+              trash.isEnabled,
+              !trash.isHidden else {
+            fail("Recently Deleted did not expose permanent erase for the full selection")
+        }
+
+        var confirmed = false
+        schedule(after: 0.05) {
+            let confirm = NSApp.windows.lazy.compactMap { window in
+                self.descendants(of: NSButton.self, in: window.contentView)
+                    .first(where: { $0.title == "Erase Permanently" })
+            }.first
+            guard let confirm else {
+                self.fail("Permanent erase is missing its confirmation")
+            }
+            confirmed = true
+            confirm.performClick(nil)
+        }
+        sendKey(to: historyWindow, keyCode: 51, characters: "\u{7f}", modifiers: [.command])
+
+        schedule(after: 0.25) {
+            do {
+                let store = try Store(directory: Store.defaultDirectory(), access: .reader)
+                let erased = try captureIDs.allSatisfy { try store.capture(id: $0) == nil }
+                let hasVisibleItems = (0..<collection.numberOfSections)
+                    .contains(where: { collection.numberOfItems(inSection: $0) > 0 })
+                guard confirmed, erased, !hasVisibleItems else {
+                    self.fail("Permanent bulk erase did not remove every selected capture")
+                }
+                self.pass()
+            } catch {
+                self.fail("Could not verify permanent bulk erase: \(error)")
+            }
+        }
+    }
+
+    private func exerciseDetailDelete(collection: NSCollectionView) {
+        guard let detailWindow = NSApp.windows.first(where: {
+            $0.isVisible && $0.title.hasPrefix("Capture ") && $0.title != "Capture History"
+        }),
+              let trash = descendants(of: NSButton.self, in: detailWindow.contentView)
+                .first(where: { $0.toolTip == "Move to Recently Deleted" }) else {
+            fail("Capture detail did not expose its delete action")
+        }
+        var confirmedFirstAlert = false
+        schedule(after: 0.05) {
+            let confirm = NSApp.windows.lazy.compactMap { window in
+                self.descendants(of: NSButton.self, in: window.contentView)
+                    .first(where: { $0.title == "Move to Recently Deleted" })
+            }.first
+            guard let confirm else {
+                self.fail("Delete confirmation is missing its action")
+            }
+            confirmedFirstAlert = true
+            confirm.performClick(nil)
+        }
+        schedule(after: 0.18) {
+            let alertWindows = [NSApp.modalWindow].compactMap { $0 }
+                + NSApp.windows.filter { $0.sheetParent != nil }
+            let hasSecondAlert = alertWindows.contains { window in
+                self.descendants(of: NSButton.self, in: window.contentView)
+                    .contains(where: { $0.title == "Undo" })
+            }
+            if confirmedFirstAlert, hasSecondAlert {
+                self.fail("Deleting a capture opened a second modal")
+            }
+        }
+        trash.performClick(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+            let hasVisibleItems = (0..<collection.numberOfSections)
+                .contains(where: { collection.numberOfItems(inSection: $0) > 0 })
+            guard confirmedFirstAlert,
+                  !detailWindow.isVisible,
+                  !hasVisibleItems else {
+                self.fail("History did not refresh after deleting from detail")
+            }
+            self.pass()
+        }
+    }
+
+    private func exerciseSetupFromInactiveHistory(_ historyWindow: NSWindow) {
+        guard let setup = descendants(of: NSButton.self, in: historyWindow.contentView)
+            .first(where: { $0.toolTip == "Set up browser extension" }) else {
+            fail("History did not render its Setup action")
+        }
+        let focus = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 120, height: 80),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        focusWindow = focus
+        focus.makeKeyAndOrderFront(nil)
+        sendButtonClick(setup, in: historyWindow)
+        schedule(after: 0.2) {
+            guard let setupWindow = NSApp.windows.first(where: {
+                $0.isVisible && $0.title == "Welcome to Lasso"
+            }) else {
+                self.fail("A first click from inactive History did not open Setup")
+            }
+            setupWindow.orderOut(nil)
+            self.onboarding?.show()
+            guard setupWindow.isVisible else {
+                self.fail("The menu Setup route could not reopen onboarding")
+            }
+            setupWindow.close()
+            self.onboarding?.show()
+            guard setupWindow.isVisible else {
+                self.fail("Setup could not reopen after its window was closed")
+            }
+            self.pass()
+        }
+    }
+
+    private func exerciseCaptureEncoding() {
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 30,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        ) else { fail("Could not create capture fixture") }
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<bitmap.pixelsWide {
+                bitmap.setColor(NSColor(deviceRed: 0.1, green: 0.7, blue: 0.2, alpha: 1), atX: x, y: y)
+            }
+        }
+        guard let image = bitmap.cgImage,
+              let data = CaptureRegionEncoder.png(from: image),
+              let output = NSBitmapImageRep(data: data) else {
+            fail("Could not encode capture fixture")
+        }
+        let edgePoints = [(20, 0), (20, 29), (0, 15), (39, 15)]
+        let edgeColors = edgePoints.compactMap {
+            output.colorAt(x: $0.0, y: $0.1)?.usingColorSpace(.deviceRGB)
+        }
+        guard edgeColors.count == edgePoints.count,
+              edgeColors.allSatisfy({ $0.greenComponent > $0.redComponent }) else {
+            fail("Capture output added a colored border to the selected pixels")
+        }
+        pass()
+    }
+
+    private func exerciseButtonPointer() {
+        let button = LassoButton("Setup", kind: .secondary) {}
+        button.frame = NSRect(x: 0, y: 0, width: 100, height: 32)
+        guard let event = NSEvent.mouseEvent(
+            with: .mouseMoved, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: 0, context: nil, eventNumber: 1,
+            clickCount: 0, pressure: 0
+        ) else { fail("Could not create pointer event") }
+        guard button.acceptsFirstMouse(for: event) else {
+            fail("Buttons do not accept the first click in an inactive window")
+        }
+        button.mouseEntered(with: event)
+        guard NSCursor.current == .pointingHand else {
+            fail("Buttons do not show a pointing cursor")
+        }
+        pass()
+    }
+
+    private func selectedCaptureID() -> Int64? {
+        try? Store(directory: Store.defaultDirectory(), access: .reader).recent(limit: 1).first?.id
+    }
+
+    private func sendClick(to window: NSWindow, point: NSPoint,
+                           modifiers: NSEvent.ModifierFlags = [],
+                           clickCount: Int, eventNumber: Int = 1) {
+        guard let event = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil,
+            eventNumber: eventNumber, clickCount: clickCount, pressure: 0
+        ) else { fail("Could not create click event") }
+        window.sendEvent(event)
+    }
+
+    private func sendButtonClick(_ button: NSButton, in window: NSWindow) {
+        let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        guard let down = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil,
+            eventNumber: 10, clickCount: 1, pressure: 0
+        ), let up = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.01,
+            windowNumber: window.windowNumber, context: nil,
+            eventNumber: 11, clickCount: 1, pressure: 0
+        ) else { fail("Could not create button click events") }
+        NSApp.postEvent(up, atStart: false)
+        window.sendEvent(down)
+    }
+
+    private func sendKey(to window: NSWindow, keyCode: UInt16, characters: String,
+                         modifiers: NSEvent.ModifierFlags) {
+        guard let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil,
+            characters: characters, charactersIgnoringModifiers: characters,
+            isARepeat: false, keyCode: keyCode
+        ) else { fail("Could not create key event") }
+        window.sendEvent(event)
+    }
+
+    private func schedule(after delay: TimeInterval, _ action: @escaping () -> Void) {
+        let timer = Timer(timeInterval: delay, repeats: false) { _ in action() }
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func descendant<T: NSView>(of type: T.Type, in root: NSView?) -> T? {
+        guard let root else { return nil }
+        if let match = root as? T { return match }
+        for child in root.subviews {
+            if let match = descendant(of: type, in: child) { return match }
+        }
+        return nil
+    }
+
+    private func descendants<T: NSView>(of type: T.Type, in root: NSView?) -> [T] {
+        guard let root else { return [] }
+        return (root as? T).map { [$0] } ?? [] + root.subviews.flatMap { descendants(of: type, in: $0) }
+    }
+
+    private func pass() -> Never {
+        FileHandle.standardError.write(Data("\(Self.outputPrefix)[\(mode)]: PASS\n".utf8))
+        exit(0)
+    }
+
+    private func fail(_ message: String) -> Never {
+        FileHandle.standardError.write(Data("\(Self.outputPrefix)[\(mode)]: FAIL: \(message)\n".utf8))
+        exit(1)
+    }
+}
+
 /// Debug-only visual harness for the Settings layout. It keeps the real window
 /// open so native UI automation can inspect the rendered controls.
 final class LibrarySettingsSmokeApp: NSObject, NSApplicationDelegate {
@@ -352,6 +936,10 @@ final class LibrarySettingsSmokeApp: NSObject, NSApplicationDelegate {
                 self.fail("Settings window did not open")
             }
             let buttons = self.descendants(of: NSButton.self, in: content)
+            guard let brandIcon = self.descendants(of: LassoBrandIconView.self, in: content).first,
+                  brandIcon.image != nil else {
+                self.fail("Settings did not render the Lasso brand icon")
+            }
             let expectedPrefixes = ["Clear Recents (", "Empty Recently Deleted (", "Set up browser extension", "Done"]
             guard expectedPrefixes.allSatisfy({ prefix in buttons.contains(where: { $0.title.hasPrefix(prefix) }) }) else {
                 self.fail("Missing cleanup controls: \(buttons.map(\.title))")

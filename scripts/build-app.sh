@@ -20,6 +20,7 @@ set -euo pipefail
 
 CONFIG="${1:-release}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT/scripts/dmg/common.sh"
 BUNDLE_ID="dev.lasso.conductor"
 VERSION="$(tr -d '\r\n' < "$ROOT/VERSION")"
 BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
@@ -111,6 +112,16 @@ if [ -z "$IDENTITY" ]; then
     echo "warning: no signing identity found, using ad-hoc (TCC grant will not persist across rebuilds)"
 fi
 
+# Release binaries must not disclose the machine or worktree that built them.
+# This also catches future uses of `#filePath` that accidentally survive
+# optimization into a shipped executable.
+for BINARY in "$APP"/Contents/MacOS/*; do
+    if strings "$BINARY" | grep -Fq "$ROOT/"; then
+        echo "error: $(basename "$BINARY") embeds the local source path $ROOT" >&2
+        exit 1
+    fi
+done
+
 HOST_BINARY="$APP/Contents/MacOS/lasso-relay-host"
 codesign --force --options runtime \
     --identifier "xyz.allez.lasso.host" \
@@ -159,15 +170,6 @@ case "$IDENTITY" in
     "Developer ID Application:"*) IS_DEVELOPER_ID=true ;;
 esac
 
-# Gatekeeper assessment is only meaningful for a Developer ID signature; ad-hoc /
-# Apple Development builds are rejected by spctl until notarized, which is
-# expected for a dev build.
-if [ "$IS_DEVELOPER_ID" = true ]; then
-    echo "Gatekeeper assessment:"
-    spctl --assess --type exec --verbose=4 "$APP" 2>&1 || \
-        echo "  (not yet accepted; notarize and staple for distribution)"
-fi
-
 echo "Built $APP  (signed by: $IDENTITY)"
 echo "Run it with:  open \"$APP\""
 
@@ -176,6 +178,7 @@ echo "Run it with:  open \"$APP\""
 # archive is not shippable until this exact check succeeds.
 package_release() {
     RELEASE_ZIP="$ROOT/build/Lasso-${VERSION}-macos.zip"
+    RELEASE_DMG="$ROOT/build/Lasso-${VERSION}-macos.dmg"
     rm -f "$RELEASE_ZIP"
     ditto -c -k --keepParent --norsrc --noextattr "$APP" "$RELEASE_ZIP"
 
@@ -188,7 +191,52 @@ package_release() {
     fi
     rm -rf "$VERIFY_DIR"
     echo "Release archive: $RELEASE_ZIP"
+
+    if [ "$CONFIG" != "release" ]; then
+        return
+    fi
+
+    "$ROOT/scripts/create-dmg.sh" "$APP" "$RELEASE_DMG"
+    if [ "$IS_DEVELOPER_ID" = true ]; then
+        codesign --force --timestamp --sign "$IDENTITY" "$RELEASE_DMG"
+        codesign --verify --verbose=2 "$RELEASE_DMG"
+    fi
+    verify_release_dmg false
 }
+
+verify_release_dmg() (
+    REQUIRE_GATEKEEPER="${1:-false}"
+    RELEASE_DMG="$ROOT/build/Lasso-${VERSION}-macos.dmg"
+    if [ ! -f "$RELEASE_DMG" ]; then return; fi
+
+    VERIFY_MOUNT="$(mktemp -d "${TMPDIR:-/tmp}/lasso-dmg-verify.XXXXXX")"
+    VERIFY_DEVICE=""
+    cleanup_dmg_verification() {
+        if [ -n "$VERIFY_DEVICE" ]; then
+            lasso_detach_dmg "$VERIFY_DEVICE" force >/dev/null 2>&1 || true
+        fi
+        rm -rf "$VERIFY_MOUNT"
+    }
+    trap cleanup_dmg_verification EXIT
+
+    VERIFY_DEVICE="$(lasso_attach_dmg "$RELEASE_DMG" "$VERIFY_MOUNT" readonly)"
+
+    test -L "$VERIFY_MOUNT/Applications"
+    codesign --verify --deep --strict --verbose=2 "$VERIFY_MOUNT/Lasso.app"
+    DOCTOR_OUTPUT="$("$VERIFY_MOUNT/Lasso.app/Contents/MacOS/Lasso" --doctor)"
+    printf '%s\n' "$DOCTOR_OUTPUT"
+    printf '%s\n' "$DOCTOR_OUTPUT" | grep -Fq "Lasso version: $VERSION"
+    printf '%s\n' "$DOCTOR_OUTPUT" | grep -Fq "Bundle identifier: $BUNDLE_ID"
+    printf '%s\n' "$DOCTOR_OUTPUT" | grep -Fq "App Translocation: no"
+    if [ "$REQUIRE_GATEKEEPER" = true ]; then
+        spctl --assess --type exec --verbose=4 "$VERIFY_MOUNT/Lasso.app"
+    fi
+    lasso_detach_dmg "$VERIFY_DEVICE"
+    VERIFY_DEVICE=""
+    rm -rf "$VERIFY_MOUNT"
+    trap - EXIT
+    echo "Verified installer image: $RELEASE_DMG"
+)
 
 # --- Optional notarization ---------------------------------------------------
 # Notarization requires a Developer ID signature and stored notarytool
@@ -224,3 +272,14 @@ rm -f "$ZIP"
 
 echo "Notarized and stapled $APP"
 package_release
+
+RELEASE_DMG="$ROOT/build/Lasso-${VERSION}-macos.dmg"
+if [ -f "$RELEASE_DMG" ]; then
+    echo "Submitting installer image to Apple notary service…"
+    xcrun notarytool submit "$RELEASE_DMG" \
+        --keychain-profile "$LASSO_NOTARY_PROFILE" --wait
+    xcrun stapler staple "$RELEASE_DMG"
+    xcrun stapler validate "$RELEASE_DMG"
+    spctl --assess --type open --context context:primary-signature --verbose=4 "$RELEASE_DMG"
+    verify_release_dmg true
+fi

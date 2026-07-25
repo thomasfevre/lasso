@@ -10,7 +10,9 @@ final class HotkeyRegistrationLifecycleTests: XCTestCase {
         XCTAssertTrue(lifecycle.needsInstallation(candidate: .defaultCapture,
                                                    active: .defaultCapture))
 
-        XCTAssertTrue(lifecycle.endEditingNeedsRestore())
+        let end = lifecycle.endEditing()
+        XCTAssertTrue(end.didFinishEditing)
+        XCTAssertTrue(end.captureNeedsRestore)
         lifecycle.didInstall()
         XCTAssertTrue(lifecycle.hasRegistration)
     }
@@ -19,7 +21,9 @@ final class HotkeyRegistrationLifecycleTests: XCTestCase {
         var lifecycle = HotkeyRegistrationLifecycle(hasRegistration: true)
 
         XCTAssertTrue(lifecycle.beginEditing())
-        XCTAssertTrue(lifecycle.endEditingNeedsRestore())
+        let end = lifecycle.endEditing()
+        XCTAssertTrue(end.didFinishEditing)
+        XCTAssertTrue(end.captureNeedsRestore)
     }
 
     func testInstallationWaitsUntilEveryRecorderHasFinished() {
@@ -30,12 +34,27 @@ final class HotkeyRegistrationLifecycleTests: XCTestCase {
         XCTAssertTrue(lifecycle.isEditing)
         XCTAssertFalse(lifecycle.installationAllowed)
 
-        XCTAssertFalse(lifecycle.endEditingNeedsRestore())
+        let firstEnd = lifecycle.endEditing()
+        XCTAssertFalse(firstEnd.didFinishEditing)
+        XCTAssertFalse(firstEnd.captureNeedsRestore)
         XCTAssertTrue(lifecycle.isEditing)
         XCTAssertTrue(lifecycle.installationAllowed)
 
-        XCTAssertTrue(lifecycle.endEditingNeedsRestore())
+        let finalEnd = lifecycle.endEditing()
+        XCTAssertTrue(finalEnd.didFinishEditing)
+        XCTAssertTrue(finalEnd.captureNeedsRestore)
         XCTAssertFalse(lifecycle.isEditing)
         XCTAssertTrue(lifecycle.installationAllowed)
+    }
+
+    func testAcceptedCaptureReplacementStillFinishesEditingForHistoryRestore() {
+        var lifecycle = HotkeyRegistrationLifecycle(hasRegistration: true)
+
+        XCTAssertTrue(lifecycle.beginEditing())
+        lifecycle.didInstall()
+        let end = lifecycle.endEditing()
+
+        XCTAssertTrue(end.didFinishEditing)
+        XCTAssertFalse(end.captureNeedsRestore)
     }
 }

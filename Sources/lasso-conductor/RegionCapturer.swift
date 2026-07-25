@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import LassoConductorCore
 import ScreenCaptureKit
 
 enum ConductorError: Error, CustomStringConvertible {
@@ -19,13 +20,13 @@ enum ConductorError: Error, CustomStringConvertible {
 /// Captures a screen region as an annotated PNG using ScreenCaptureKit (the
 /// modern, non-deprecated path; Screen Recording permission is required and will
 /// also serve SPE-546). The whole active display is captured, then cropped to the
-/// selection in device pixels, then a red rectangle is drawn just inside the crop
-/// to mark the captured Region for the Agent.
+/// selection in device pixels. The stored PNG contains only the selected pixels:
+/// the crop itself is the Region boundary, so adding another outline would alter
+/// the user's content and clash with rounded surfaces inside the capture.
 /// `@MainActor` pins the `NSScreen` access (which is not `Sendable`) to the main
 /// actor, matching how the capture flow is invoked from `ConductorApp`.
-/// A captured region: the annotated PNG written to the Store, plus the
-/// un-annotated crop kept for OCR (SPE-546) — text recognition must not see the
-/// red marker rectangle.
+/// A captured region: the PNG written to the Store, plus the same crop kept as a
+/// `CGImage` for OCR (SPE-546).
 struct CapturedRegion {
     let png: Data
     let regionImage: CGImage
@@ -84,7 +85,9 @@ enum RegionCapturer {
         }
 
         let cropped = try crop(full, globalRect: globalRect, screen: screen, scale: scale)
-        guard let png = annotatedPNG(from: cropped) else { throw ConductorError.encodeFailed }
+        guard let png = CaptureRegionEncoder.png(from: cropped) else {
+            throw ConductorError.encodeFailed
+        }
         return CapturedRegion(png: png, regionImage: cropped)
     }
 
@@ -123,25 +126,5 @@ enum RegionCapturer {
         return cropped
     }
 
-    /// Draws the source image then strokes a red rectangle inset by the line width
-    /// so the marker sits inside the captured pixels.
-    private static func annotatedPNG(from image: CGImage) -> Data? {
-        let width = image.width
-        let height = image.height
-        guard let ctx = CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        let lineWidth = max(2, CGFloat(min(width, height)) * 0.012)
-        ctx.setStrokeColor(NSColor.systemRed.cgColor)
-        ctx.setLineWidth(lineWidth)
-        ctx.stroke(CGRect(x: lineWidth / 2, y: lineWidth / 2,
-                          width: CGFloat(width) - lineWidth, height: CGFloat(height) - lineWidth))
-
-        guard let out = ctx.makeImage() else { return nil }
-        return NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:])
-    }
 }
 #endif

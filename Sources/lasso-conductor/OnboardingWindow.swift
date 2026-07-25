@@ -48,6 +48,8 @@ final class OnboardingController: NSObject, NSWindowDelegate {
     private weak var registerTextView: NSTextView?
     private weak var registerCopyButton: LassoButton?
     private var copyFeedbackWorkItem: DispatchWorkItem?
+    private weak var extensionURLCopyButton: LassoButton?
+    private var extensionCopyFeedbackWorkItem: DispatchWorkItem?
     private var currentBody: NSView?
     private var renderedScreen: Screen?
     /// The screen on display. Usually tracks the natural progression, but the
@@ -100,6 +102,10 @@ final class OnboardingController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         window.center()
         window.makeKeyAndOrderFront(nil)
+        // Setup can be opened from an accessory-app menu while another app is
+        // active. Ordering explicitly keeps the user-requested window above the
+        // menu teardown instead of leaving it hidden behind the prior app.
+        window.orderFrontRegardless()
         let s = state()
         displayedScreen = screen
         lastScreenRecording = s.screenRecordingGranted
@@ -161,11 +167,9 @@ final class OnboardingController: NSObject, NSWindowDelegate {
         backdrop = GlassBackdrop()
         w.contentView = backdrop
 
-        // Fixed header: wordmark + step title + progress row. Only the step body
+        // Fixed header: brand icon + step title + progress row. Only the step body
         // below is swapped on each screen change.
-        let wordmark = makeLabel("Lasso", font: .systemFont(ofSize: 12, weight: .semibold),
-                                 color: Glass.muted)
-        wordmark.setContentHuggingPriority(.required, for: .vertical)
+        let brandIcon = LassoBrandIconView()
 
         headerTitle = makeLabel("", font: Glass.Font.title(), color: Glass.ink)
         headerTitle.maximumNumberOfLines = 2
@@ -184,10 +188,10 @@ final class OnboardingController: NSObject, NSWindowDelegate {
         content = NSView()
         content.translatesAutoresizingMaskIntoConstraints = false
 
-        let header = NSStackView(views: [wordmark, headerTitle])
-        header.orientation = .vertical
-        header.alignment = .leading
-        header.spacing = Glass.Space.xs
+        let header = NSStackView(views: [brandIcon, headerTitle])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = Glass.Space.sm
         header.translatesAutoresizingMaskIntoConstraints = false
 
         let root = NSStackView(views: [header, progressRow, content])
@@ -203,7 +207,7 @@ final class OnboardingController: NSObject, NSWindowDelegate {
             root.topAnchor.constraint(equalTo: backdrop.topAnchor, constant: 44),
             root.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor, constant: Glass.Space.xl),
             root.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor, constant: -Glass.Space.xl),
-            headerTitle.widthAnchor.constraint(equalTo: root.widthAnchor),
+            header.widthAnchor.constraint(equalTo: root.widthAnchor),
             content.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             content.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor, constant: -Glass.Space.xl),
@@ -219,7 +223,9 @@ final class OnboardingController: NSObject, NSWindowDelegate {
         demoView?.stop()
         demoView = nil
         copyFeedbackWorkItem?.cancel()
+        extensionCopyFeedbackWorkItem?.cancel()
         registerCopyButton = nil
+        extensionURLCopyButton = nil
         hotkeySettings?.cancelRecording()
         hotkeySettings = nil
         let previousBody = currentBody
@@ -360,6 +366,7 @@ final class OnboardingController: NSObject, NSWindowDelegate {
 
         let flow = FlowMap()
 
+        let browserGuide = extensionBrowserGuide()
         let status = StatusChip(paired: extensionPaired)
 
         let back = LassoButton("Back", kind: .plain) { [weak self] in self?.go(to: .permissions) }
@@ -375,8 +382,63 @@ final class OnboardingController: NSObject, NSWindowDelegate {
                                  kind: .secondary) { [weak self] in self?.revealExtensionFolder() }
         let footer = row([back, spacer(), advance, reveal])
 
-        return column([optionalTag, benefit, flow, status, spacer(), footer],
+        return column([optionalTag, benefit, flow, browserGuide, status, spacer(), footer],
                       spacingAfterFirst: Glass.Space.sm)
+    }
+
+    /// The extension is currently paired through Chrome's native-messaging
+    /// host, so make the browser destination as explicit as the folder picker.
+    /// A copyable internal URL avoids making users hunt through Chrome menus.
+    private func extensionBrowserGuide() -> NSView {
+        let card = GlassCard()
+        card.translatesAutoresizingMaskIntoConstraints = false
+
+        let title = makeLabel("1. Open Chrome extensions", font: Glass.Font.heading(), color: Glass.ink)
+        let detail = NSTextField(
+            wrappingLabelWithString: "Paste this in Chrome, turn on Developer mode, then choose Load unpacked.")
+        detail.font = Glass.Font.caption()
+        detail.textColor = Glass.muted
+        detail.translatesAutoresizingMaskIntoConstraints = false
+
+        let address = makeLabel("chrome://extensions/", font: Glass.Font.mono(), color: Glass.amberHi)
+        address.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let copy = LassoButton("Copy URL", symbolName: "doc.on.doc",
+                               accessibilityLabel: "Copy Chrome extensions URL", kind: .secondary) { [weak self] in
+            self?.copyChromeExtensionsURL()
+        }
+        extensionURLCopyButton = copy
+        let addressRow = row([address, spacer(), copy])
+
+        let content = NSStackView(views: [title, detail, addressRow])
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = Glass.Space.xs
+        content.translatesAutoresizingMaskIntoConstraints = false
+        card.contentView.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: Glass.Space.sm),
+            content.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: Glass.Space.md),
+            content.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -Glass.Space.md),
+            content.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -Glass.Space.sm),
+            addressRow.widthAnchor.constraint(equalTo: content.widthAnchor),
+        ])
+        return card
+    }
+
+    private func copyChromeExtensionsURL() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("chrome://extensions/", forType: .string)
+        guard let button = extensionURLCopyButton else { return }
+        extensionCopyFeedbackWorkItem?.cancel()
+        button.title = "Copied"
+        button.setAccessibilityLabel("Chrome extensions URL copied")
+        let workItem = DispatchWorkItem { [weak self, weak button] in
+            guard let self, self.extensionURLCopyButton === button else { return }
+            button?.title = "Copy URL"
+            button?.setAccessibilityLabel("Copy Chrome extensions URL")
+        }
+        extensionCopyFeedbackWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: workItem)
     }
 
     // MARK: - Step 3 · Register
