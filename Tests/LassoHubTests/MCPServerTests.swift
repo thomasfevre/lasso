@@ -184,7 +184,7 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(result["protocolVersion"] as? String, "2024-11-05")
         let info = try XCTUnwrap(result["serverInfo"] as? [String: Any])
         XCTAssertEqual(info["name"] as? String, "lasso-mcp")
-        XCTAssertEqual(info["version"] as? String, "0.1.3")
+        XCTAssertEqual(info["version"] as? String, "0.1.4")
     }
 
     func testInitializedNotificationHasNoResponse() throws {
