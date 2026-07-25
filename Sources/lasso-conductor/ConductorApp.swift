@@ -834,14 +834,21 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
                 let ocrTask = Task.detached(priority: .userInitiated) {
                     try RegionContextExtractor.recognize(region.regionImage)
                 }
-                // SPE-555: keyboard-first pin-drop annotate step (skippable).
-                let annotation = AnnotationPrompt.run(image: NSImage(data: region.png)) { [weak self] in
-                    let imageLatency = Int(imageReadyAt.timeIntervalSince(selectionFinishedAt) * 1_000)
-                    let readyLatency = Int(Date().timeIntervalSince(selectionFinishedAt) * 1_000)
-                    self?.captureLatencyLog.info(
-                        "capture ready selection_to_image_ms=\(imageLatency, privacy: .public) selection_to_annotation_ms=\(readyLatency, privacy: .public)"
-                    )
-                    self?.endCaptureFeedback()
+                // SPE-555: keyboard-first pin-drop annotation. Cancelling the
+                // prompt discards the pending capture before anything is stored.
+                guard let annotation = AnnotationPrompt.run(
+                    image: NSImage(data: region.png),
+                    onPresented: { [weak self] in
+                        let imageLatency = Int(imageReadyAt.timeIntervalSince(selectionFinishedAt) * 1_000)
+                        let readyLatency = Int(Date().timeIntervalSince(selectionFinishedAt) * 1_000)
+                        self?.captureLatencyLog.info(
+                            "capture ready selection_to_image_ms=\(imageLatency, privacy: .public) selection_to_annotation_ms=\(readyLatency, privacy: .public)"
+                        )
+                        self?.endCaptureFeedback()
+                    }
+                ) else {
+                    ocrTask.cancel()
+                    return
                 }
                 let regionOCR = try await ocrTask.value
                 var context = await resolveContext(

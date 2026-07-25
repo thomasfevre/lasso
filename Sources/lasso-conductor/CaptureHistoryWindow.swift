@@ -248,6 +248,15 @@ final class CaptureHistoryController: NSObject, NSCollectionViewDataSource, NSCo
         layout.minimumInteritemSpacing = Glass.Space.sm
         layout.minimumLineSpacing = Glass.Space.sm
         layout.headerReferenceSize = NSSize(width: 1, height: 28)
+        // Keep the first thumbnail on the same leading axis as the day label.
+        // The label owns an 8-point inset inside its supplementary view, so
+        // the section items need the matching inset as well.
+        layout.sectionInset = NSEdgeInsets(
+            top: 0,
+            left: Glass.Space.xs,
+            bottom: Glass.Space.sm,
+            right: Glass.Space.xs
+        )
         let collection = HistoryCollectionView()
         collection.collectionViewLayout = layout
         collection.backgroundColors = [.clear]
@@ -719,7 +728,7 @@ private final class CaptureDayHeader: NSView {
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }

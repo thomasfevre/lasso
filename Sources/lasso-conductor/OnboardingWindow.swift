@@ -580,7 +580,7 @@ final class OnboardingController: NSObject, NSWindowDelegate {
     }
 
     private func doneInstructions() -> String {
-        "Press \(activeHotkey().description) over anything, draw a region, and your agent reads it with get_latest_capture."
+        "Press \(activeHotkey().description) over anything, draw a region, and your agent reads it with get_latest_capture. Show or hide Capture History anytime with \(HotkeyChord.captureHistory.description)."
     }
 
     // MARK: - Actions
@@ -747,11 +747,16 @@ final class HotkeySettingsRow: NSView {
         text.alignment = .leading
         text.spacing = 2
         text.translatesAutoresizingMaskIntoConstraints = false
-        text.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        text.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         recorder.setContentHuggingPriority(.required, for: .horizontal)
 
-        let row = NSStackView(views: [text, recorder])
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let row = NSStackView(views: [text, spacer, recorder])
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = Glass.Space.md

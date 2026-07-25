@@ -6,20 +6,18 @@ import LassoConductorCore
 /// SPE-555: the keyboard-first post-capture annotate step. Shows the freshly
 /// captured Region and lets the user drop numbered pins on it (click, or a number
 /// key), give each an optional short note, and add one capture-level note — then
-/// Save. It stays deliberately light: no freehand, no layers, skippable (Escape /
-/// Cancel writes the Capture with no pins). Pins are stored normalized to the
+/// Save. It stays deliberately light: no freehand, no layers, cancellable with
+/// Escape or the native close button. Pins are stored normalized to the
 /// image via the `Marker` contract (SPE-554). Rendered in the shared glass style.
 struct AnnotationResult {
     let note: String?
     let markers: [Marker]
     let tags: [String]
     let keep: Bool
-
-    static let empty = AnnotationResult(note: nil, markers: [], tags: [], keep: false)
 }
 
 enum AnnotationPrompt {
-    static func run(image: NSImage?, onPresented: (() -> Void)? = nil) -> AnnotationResult {
+    static func run(image: NSImage?, onPresented: (() -> Void)? = nil) -> AnnotationResult? {
         AnnotationController().run(image: image, onPresented: onPresented)
     }
 }
@@ -41,8 +39,7 @@ private final class AnnotationController: NSObject, NSWindowDelegate {
     private var tagsStack: NSStackView!
     private var tagButtons: [String: LassoButton] = [:]
     private var helpPopover: NSPopover?
-    private var result: AnnotationResult = .empty
-    private var saved = false
+    private var result: AnnotationResult?
     private lazy var fieldEditor = Glass.makeFieldEditor()
 
     func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
@@ -51,7 +48,7 @@ private final class AnnotationController: NSObject, NSWindowDelegate {
 
     private let contentWidth: CGFloat = 480
 
-    func run(image: NSImage?, onPresented: (() -> Void)? = nil) -> AnnotationResult {
+    func run(image: NSImage?, onPresented: (() -> Void)? = nil) -> AnnotationResult? {
         build(image: image)
         NSApp.activate(ignoringOtherApps: true)
         window.center()
@@ -71,7 +68,7 @@ private final class AnnotationController: NSObject, NSWindowDelegate {
         onPresented?()
         NSApp.runModal(for: window)
         window.orderOut(nil)
-        return saved ? result : .empty
+        return result
     }
 
     // MARK: - Layout
@@ -79,10 +76,14 @@ private final class AnnotationController: NSObject, NSWindowDelegate {
     private func build(image: NSImage?) {
         let canvasSize = fittedCanvasSize(for: image)
         let windowWidth = contentWidth + Glass.Space.lg * 2
+        let headerTopInset = Glass.Space.lg + Glass.Space.md
 
         let panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: windowWidth, height: 640),
-            styleMask: [.titled, .fullSizeContentView, .resizable], backing: .buffered, defer: false)
+            styleMask: [.titled, .closable, .fullSizeContentView, .resizable],
+            backing: .buffered,
+            defer: false
+        )
         panel.title = "Annotate"
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
@@ -207,8 +208,8 @@ private final class AnnotationController: NSObject, NSWindowDelegate {
         renderCaptureTags()
 
         // Footer.
-        let skip = LassoButton("Skip", kind: .plain) { [weak self] in self?.skip() }
-        skip.keyEquivalent = "\u{1b}" // esc
+        let cancel = LassoButton("Cancel", kind: .plain) { [weak self] in self?.cancel() }
+        cancel.keyEquivalent = "\u{1b}" // esc
         let keep = LassoButton("Keep", kind: .secondary) { [weak self] in
             guard let self else { return }
             self.keepCapture.toggle()
@@ -217,11 +218,10 @@ private final class AnnotationController: NSObject, NSWindowDelegate {
         keepButton = keep
         let save = LassoButton("Save capture", kind: .primary) { [weak self] in self?.save() }
         save.keyEquivalent = "\r"
-        save.keyEquivalentModifierMask = .command // ⌘↩
         let footerSpacer = NSView()
         footerSpacer.translatesAutoresizingMaskIntoConstraints = false
         footerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let footer = NSStackView(views: [skip, footerSpacer, keep, save])
+        let footer = NSStackView(views: [cancel, footerSpacer, keep, save])
         footer.orientation = .horizontal
         footer.translatesAutoresizingMaskIntoConstraints = false
 
@@ -235,7 +235,7 @@ private final class AnnotationController: NSObject, NSWindowDelegate {
         container.addSubview(root)
 
         NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: container.topAnchor, constant: Glass.Space.lg),
+            root.topAnchor.constraint(equalTo: container.topAnchor, constant: headerTopInset),
             root.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: Glass.Space.lg),
             root.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -Glass.Space.lg),
             root.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -Glass.Space.lg),
@@ -251,7 +251,7 @@ private final class AnnotationController: NSObject, NSWindowDelegate {
 
         // Give the window its natural fitted height + a min size for resizing.
         panel.layoutIfNeeded()
-        let fittedHeight = root.fittingSize.height + Glass.Space.lg * 2
+        let fittedHeight = root.fittingSize.height + headerTopInset + Glass.Space.lg
         let height = max(fittedHeight, canvasSize.height + 340)
         panel.setContentSize(NSSize(width: windowWidth, height: height))
         panel.minSize = NSSize(width: windowWidth, height: min(height, 560))
@@ -296,7 +296,7 @@ private final class AnnotationController: NSObject, NSWindowDelegate {
             helpRow("cursorarrow.rays", "Click a pin to select it, then type a note or pick a suggestion."),
             helpRow("number", "Press 1–9 to select or create that pin."),
             helpRow("delete.left", "Delete the selected pin: ⌫, its × badge, or “Delete pin”."),
-            helpRow("return", "⌘↩ save · esc skip."),
+            helpRow("return", "save · esc cancel."),
         ]
         let stack = NSStackView(views: [title] + rows)
         stack.orientation = .vertical
@@ -516,30 +516,16 @@ private final class AnnotationController: NSObject, NSWindowDelegate {
         }
         let note = captureNoteField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         result = AnnotationResult(note: note.isEmpty ? nil : note, markers: canvas.model.markers, tags: captureTags, keep: keepCapture)
-        saved = true
         NSApp.stopModal()
     }
 
-    private func skip() {
-        // The capture is written regardless of how this prompt is dismissed, so a
-        // "skip" must not silently throw away work the user already did. ⌘. (macOS's
-        // Cancel chord) and Esc both land here; a user who typed a capture note or
-        // dropped pins and then hit ⌘. expecting to save would otherwise lose it.
-        // Only a genuinely empty annotation skips to no note / no pins.
-        if let active = canvas.activeIndex, window.firstResponder == noteField.field.currentEditor() {
-            canvas.model.setNote(index: active, noteField.stringValue)
-        }
-        let note = captureNoteField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let markers = canvas.model.markers
-        result = note.isEmpty && markers.isEmpty && captureTags.isEmpty
-            ? .empty
-            : AnnotationResult(note: note.isEmpty ? nil : note, markers: markers, tags: captureTags, keep: keepCapture)
-        saved = true
+    private func cancel() {
+        result = nil
         NSApp.stopModal()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        skip()
+        cancel()
         return true
     }
 }

@@ -386,6 +386,7 @@ final class CaptureHistorySmokeApp: NSObject, NSApplicationDelegate {
 /// cannot hide the signal for another.
 final class HistoryUXSmokeApp: NSObject, NSApplicationDelegate {
     static let environmentKey = "LASSO_UI_SMOKE_HISTORY_UX"
+    static let screenshotEnvironmentKey = "LASSO_UI_SMOKE_HISTORY_SCREENSHOT"
     private static let outputPrefix = "LASSO_UI_SMOKE_HISTORY_UX"
 
     private let mode: String
@@ -415,7 +416,7 @@ final class HistoryUXSmokeApp: NSObject, NSApplicationDelegate {
         case "button-pointer": exerciseButtonPointer()
         case "capture-window-lifecycle": exerciseCaptureWindowLifecycle()
         case "space-preview", "command-delete", "bulk-delete", "recently-deleted-permanent-delete",
-             "compact-header", "detail-delete", "setup":
+             "compact-header", "detail-delete", "grid-spacing", "setup":
             showHistory()
         default:
             fail("Unknown mode: \(mode)")
@@ -533,6 +534,30 @@ final class HistoryUXSmokeApp: NSObject, NSApplicationDelegate {
         }
 
         switch mode {
+        case "grid-spacing":
+            guard let dayHeader = collection.supplementaryView(
+                forElementKind: NSCollectionView.elementKindSectionHeader,
+                at: IndexPath(item: 0, section: 0)
+            ),
+                  let dayLabel = descendants(of: NSTextField.self, in: dayHeader).first else {
+                fail("History did not render its first day label")
+            }
+            collection.layoutSubtreeIfNeeded()
+            let itemFrame = first.frame
+            let labelFrame = collection.convert(dayLabel.bounds, from: dayLabel)
+            guard abs(itemFrame.minX - labelFrame.minX) <= 1 else {
+                fail(
+                    "History day label and first capture use different leading edges: "
+                    + "label \(labelFrame.minX), capture \(itemFrame.minX)"
+                )
+            }
+            if let error = SmokeScreenshot.writeIfRequested(
+                of: historyWindow.contentView,
+                environmentKey: Self.screenshotEnvironmentKey
+            ) {
+                fail(error)
+            }
+            pass()
         case "space-preview":
             sendKey(to: historyWindow, keyCode: 49, characters: " ", modifiers: [])
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
@@ -935,12 +960,73 @@ final class LibrarySettingsSmokeApp: NSObject, NSApplicationDelegate {
                   let content = window.contentView else {
                 self.fail("Settings window did not open")
             }
+            guard window.contentLayoutRect.width <= 720 else {
+                self.fail("Settings window is wider than its content requires: \(window.contentLayoutRect)")
+            }
             let buttons = self.descendants(of: NSButton.self, in: content)
+            let feedbackDestinations = FeedbackDestination.allCases.map {
+                "\($0.title)|\($0.url.absoluteString)"
+            }
+            guard feedbackDestinations == [
+                "Email Thomas|mailto:thomas.fevre@outlook.com?subject=Lasso%20feedback",
+                "LinkedIn|https://www.linkedin.com/in/thomas-fevre-6853b51a1/",
+                "X|https://x.com/finality",
+            ] else {
+                self.fail("Settings feedback destinations are incorrect: \(feedbackDestinations)")
+            }
             guard let brandIcon = self.descendants(of: LassoBrandIconView.self, in: content).first,
                   brandIcon.image != nil else {
                 self.fail("Settings did not render the Lasso brand icon")
             }
-            let expectedPrefixes = ["Clear Recents (", "Empty Recently Deleted (", "Set up browser extension", "Done"]
+            let labels = self.descendants(of: NSTextField.self, in: content).map(\.stringValue)
+            guard labels.contains("History shortcut"),
+                  labels.contains("Fixed shortcut to show or hide Capture History from anywhere."),
+                  labels.contains(HotkeyChord.captureHistory.description) else {
+                self.fail("Settings did not explain the fixed History shortcut: \(labels)")
+            }
+            content.layoutSubtreeIfNeeded()
+            let allViews = self.descendants(of: NSView.self, in: content)
+            guard let captureShortcut = allViews.first(where: {
+                      $0.accessibilityLabel() == "Capture shortcut"
+                  }),
+                  let historyShortcut = allViews.first(where: {
+                      $0.accessibilityLabel() == "History shortcut"
+                  }) else {
+                self.fail("Settings shortcut controls were not accessible")
+            }
+            let captureShortcutFrame = captureShortcut.convert(captureShortcut.bounds, to: content)
+            let historyShortcutFrame = historyShortcut.convert(historyShortcut.bounds, to: content)
+            guard abs(captureShortcutFrame.maxX - historyShortcutFrame.maxX) <= 1 else {
+                self.fail(
+                    "Settings shortcut controls were not trailing-aligned: "
+                    + "\(captureShortcutFrame), \(historyShortcutFrame)"
+                )
+            }
+            guard let extensionTitle = self.descendants(of: NSTextField.self, in: content)
+                      .first(where: { $0.stringValue == "BROWSER EXTENSION" }),
+                  let extensionCard = self.descendants(of: GlassCard.self, in: content)
+                      .first(where: { card in
+                          self.descendants(of: NSTextField.self, in: card)
+                              .contains(where: { $0 === extensionTitle })
+                      }) else {
+                self.fail("Settings browser-extension card was not found")
+            }
+            let extensionTitleFrame = extensionTitle.convert(extensionTitle.bounds, to: content)
+            let extensionCardFrame = extensionCard.convert(extensionCard.bounds, to: content)
+            let extensionTitleTopInset = extensionCardFrame.maxY - extensionTitleFrame.maxY
+            guard extensionTitleTopInset <= 20 else {
+                self.fail(
+                    "Browser-extension title is too far from its top border: "
+                    + "\(extensionTitleTopInset)"
+                )
+            }
+            let expectedPrefixes = [
+                "Feedback",
+                "Clear Recents (",
+                "Empty Recently Deleted (",
+                "Set up browser extension",
+                "Done",
+            ]
             guard expectedPrefixes.allSatisfy({ prefix in buttons.contains(where: { $0.title.hasPrefix(prefix) }) }) else {
                 self.fail("Missing cleanup controls: \(buttons.map(\.title))")
             }
@@ -1098,6 +1184,105 @@ final class ShortcutSettingsSmokeApp: NSObject, NSApplicationDelegate {
             }
             FileHandle.standardError.write(Data("\(Self.outputPrefix): PASS\n".utf8))
             exit(0)
+        }
+    }
+
+    private func descendants<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
+        let current = (root as? T).map { [$0] } ?? []
+        return current + root.subviews.flatMap { descendants(of: type, in: $0) }
+    }
+
+    private func fail(_ message: String) -> Never {
+        FileHandle.standardError.write(Data("\(Self.outputPrefix): FAIL: \(message)\n".utf8))
+        exit(1)
+    }
+}
+
+/// Debug-only smoke test for the native close control on the annotation prompt.
+/// It verifies the titlebar spacing, the Return save shortcut, and that clicking
+/// the red close button cancels the pending capture.
+final class AnnotationPromptSmokeApp: NSObject, NSApplicationDelegate {
+    static let environmentKey = "LASSO_UI_SMOKE_ANNOTATION_CLOSE"
+    static let screenshotEnvironmentKey = "LASSO_UI_SMOKE_ANNOTATION_SCREENSHOT"
+    private static let outputPrefix = "LASSO_UI_SMOKE_ANNOTATION_CLOSE"
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        DispatchQueue.main.async {
+            let image = NSImage(size: NSSize(width: 800, height: 500))
+            let result = AnnotationPrompt.run(image: image) { [weak self] in
+                let timer = Timer(timeInterval: 0.15, repeats: false) { _ in
+                    self?.verifyAndClose()
+                }
+                RunLoop.main.add(timer, forMode: .modalPanel)
+            }
+            guard result == nil else {
+                self.fail("Close did not cancel the pending capture")
+            }
+            let savedResult = AnnotationPrompt.run(image: image) { [weak self] in
+                let timer = Timer(timeInterval: 0.15, repeats: false) { _ in
+                    self?.verifyAndSaveWithReturn()
+                }
+                RunLoop.main.add(timer, forMode: .modalPanel)
+            }
+            guard savedResult != nil else {
+                self.fail("Return did not save the pending capture")
+            }
+            FileHandle.standardError.write(Data("\(Self.outputPrefix): PASS\n".utf8))
+            exit(0)
+        }
+    }
+
+    private func verifyAndClose() {
+        guard let window = NSApp.windows.first(where: { $0.title == "Annotate" && $0.isVisible }),
+              let content = window.contentView,
+              let close = window.standardWindowButton(.closeButton),
+              close.isEnabled,
+              let save = descendants(of: NSButton.self, in: content)
+                .first(where: { $0.title == "Save capture" }),
+              let captureNote = descendants(of: GlassTextArea.self, in: content).first,
+              let brandIcon = descendants(of: LassoBrandIconView.self, in: content).first else {
+            fail("Annotation prompt did not expose an enabled native close button")
+        }
+        guard save.keyEquivalent == "\r", save.keyEquivalentModifierMask.isEmpty else {
+            fail("Save capture did not use Return as its direct shortcut")
+        }
+        content.layoutSubtreeIfNeeded()
+        let closeFrame = close.convert(close.bounds, to: nil)
+        let brandFrame = brandIcon.convert(brandIcon.bounds, to: nil)
+        guard closeFrame.minY - brandFrame.maxY >= Glass.Space.xs else {
+            fail("Annotation header is too close to the window controls: \(closeFrame), \(brandFrame)")
+        }
+        if let error = SmokeScreenshot.writeIfRequested(
+            of: content,
+            environmentKey: Self.screenshotEnvironmentKey
+        ) {
+            fail(error)
+        }
+        captureNote.stringValue = "This note must be discarded"
+        close.performClick(nil)
+    }
+
+    private func verifyAndSaveWithReturn() {
+        guard let window = NSApp.windows.first(where: { $0.title == "Annotate" && $0.isVisible }),
+              let content = window.contentView,
+              let save = descendants(of: NSButton.self, in: content)
+                .first(where: { $0.title == "Save capture" }),
+              save.keyEquivalent == "\r",
+              save.keyEquivalentModifierMask.isEmpty,
+              let key = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: "\r",
+                charactersIgnoringModifiers: "\r",
+                isARepeat: false,
+                keyCode: 36
+              ),
+              window.performKeyEquivalent(with: key) else {
+            fail("Annotation prompt did not handle Return as Save capture")
         }
     }
 
