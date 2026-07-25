@@ -83,11 +83,11 @@ final class RedactorTests: XCTestCase {
     }
 
     func testEmailOnlyRedactedWhenEnabled() {
-        let text = "contact toma@allez.xyz for access"
+        let text = "contact alice@example.com for access"
         XCTAssertFalse(redact(text).didRedact)
         let on = redact(text, emails: true)
         XCTAssertTrue(on.didRedact)
-        XCTAssertFalse(on.text.contains("toma@allez.xyz"))
+        XCTAssertFalse(on.text.contains("alice@example.com"))
     }
 
     func testEmptyStringUnchanged() {

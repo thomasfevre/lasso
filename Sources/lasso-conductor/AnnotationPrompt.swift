@@ -112,10 +112,12 @@ private final class AnnotationController: NSObject, NSWindowDelegate {
 
         // Header. The pin counter and help "?" ride on the right of the title row
         // so they cost no extra vertical space (built just below with the button).
-        let wordmark = plainLabel("Lasso", font: .systemFont(ofSize: 12, weight: .semibold),
-                                  color: Glass.faint)
+        let brandIcon = LassoBrandIconView()
         let title = plainLabel("Annotate the capture", font: Glass.Font.title(), color: Glass.ink)
-        let titleStack = vstack([wordmark, title], spacing: Glass.Space.xs)
+        let titleStack = NSStackView(views: [brandIcon, title])
+        titleStack.orientation = .horizontal
+        titleStack.alignment = .centerY
+        titleStack.spacing = Glass.Space.sm
 
         // Canvas.
         let canvasView = PinCanvasView(

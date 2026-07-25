@@ -20,8 +20,8 @@ for the newest capture over MCP.
 
 ## Install from a release
 
-1. Download `Lasso-<version>-macos.zip` from [Releases](../../releases).
-2. Unzip it, move `Lasso.app` to `/Applications`, and open it.
+1. Download `Lasso-<version>-macos.dmg` from [Releases](../../releases).
+2. Open the DMG, drag `Lasso.app` to Applications, and launch it from there.
 3. Accept Screen Recording when macOS asks. Lasso opens its guided setup, where
    you can copy the MCP command for your client.
 4. Use the default `Control-Option-Space` shortcut, then drag a rectangle around the
@@ -60,9 +60,9 @@ node --test extension/test/*.test.mjs
 scripts/build-app.sh
 ```
 
-`scripts/build-app.sh` reads the tracked [VERSION](VERSION) file and creates `build/Lasso.app` and a clean
-`build/Lasso-<version>-macos.zip`. The archive is unpacked and code-signature
-verified by the script before it reports success.
+`scripts/build-app.sh` reads the tracked [VERSION](VERSION) file and creates
+`build/Lasso.app`, `build/Lasso-<version>-macos.dmg`, and a fallback ZIP. The
+script mounts the DMG and verifies the bundled app before it reports success.
 
 To notarize and staple a release, first store a `notarytool` keychain profile,
 then run:

@@ -10,10 +10,12 @@ import LassoConductorCore
 /// one at a time.
 final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     private var hotkey: GlobalHotkey?
+    private var historyHotkey: GlobalHotkey?
     private var hotkeyLifecycle = HotkeyRegistrationLifecycle(hasRegistration: false)
     private var activeHotkey = HotkeyChord.defaultCapture
     private var pendingHotkey: HotkeyChord?
     private var statusItem: NSStatusItem?
+    private var isStatusItemMisplaced = false
     private var overlay: OverlayController?
     private var isCapturing = false
     private var captureDetail: CaptureDetailController?
@@ -49,6 +51,7 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
 
     // Menu items kept for live updates (SPE-556 feedback / SPE-557 clipboard).
     private var captureItem: NSMenuItem?
+    private var historyItem: NSMenuItem?
     private var showLastCaptureItem: NSMenuItem?
     private var lastCaptureItem: NSMenuItem?
     private var copyRefItem: NSMenuItem?
@@ -71,15 +74,19 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     private static let captureFeedbackDelay: TimeInterval = 0.15
     private static let captureFeedbackPulseInterval: TimeInterval = 0.18
 
-    /// Builds the menu-bar icon: a `viewfinder` symbol tinted for the menu bar's
-    /// appearance, dimmed when Screen Recording is missing, and badged with a red
-    /// dot when an agent has a pending capture request. Recomputed on each status
-    /// refresh so it tracks light/dark changes.
+    /// Builds the menu-bar icon from a template `viewfinder` symbol, with colored
+    /// accents only while preparing or when an agent has a pending request.
     private func statusImage(pending: Bool, blocked: Bool, preparing: Bool, pulseOn: Bool,
                              appearance: NSAppearance?) -> NSImage {
         let config = NSImage.SymbolConfiguration(pointSize: Self.iconPointSize, weight: .regular)
         let glyph = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "Lasso")?
-            .withSymbolConfiguration(config)
+            .withSymbolConfiguration(config) ?? NSImage(size: NSSize(width: 18, height: 18))
+        glyph.isTemplate = true
+
+        if !pending && !preparing {
+            return glyph
+        }
+
         let isDark = appearance?.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let base = isDark ? NSColor.white : NSColor.black
         let ink = blocked ? base.withAlphaComponent(0.35) : base
@@ -87,7 +94,7 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { rect in
             let box = NSRect(x: 1, y: 1, width: 16, height: 16)
-            glyph?.draw(in: box)
+            glyph.draw(in: box)
             ink.set()
             box.fill(using: .sourceAtop) // tint the template glyph
             if preparing {
@@ -104,15 +111,35 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
             }
             return true
         }
-        image.isTemplate = false // manually tinted + colored badge, so not a template
+        image.isTemplate = false
         return image
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let path = Translocation.translocatedBundlePath {
+            FileHandle.standardError.write(Data(
+                "lasso: App Translocation detected at \(path); the menu-bar icon cannot appear there\n".utf8))
+
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Lasso Is Running from a Temporary Location, so Its Menu-Bar Icon Cannot Appear"
+            alert.informativeText = "Its menu-bar icon cannot appear here. Move Lasso to the Applications folder, then open it from there."
+            alert.addButton(withTitle: "Quit")
+            alert.addButton(withTitle: "Reveal in Finder")
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertSecondButtonReturn {
+                NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+            }
+            NSApp.terminate(nil)
+            return
+        }
+
         installEditMenu()
         setupStatusItem()
+        scheduleStatusItemPlacementCheck()
         setupRequestNudge()
         setupNotifications()
+        activateHistoryHotkey()
         activateInitialHotkey()
 
         do {
@@ -149,8 +176,15 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         // SPE-552: guided first run, once.
         if !OnboardingController.hasCompleted {
             showOnboarding()
+        } else {
+            showCaptureHistory()
         }
 
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showCaptureHistory()
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -163,6 +197,12 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = statusImage(pending: false, blocked: false, preparing: false, pulseOn: false,
                                          appearance: item.button?.effectiveAppearance)
+        if let image = item.button?.image, image.size.width > 0, image.size.height > 0 {
+            item.length = NSStatusItem.variableLength
+        } else {
+            // Reserve a visible slot if AppKit cannot size the item from its image.
+            item.length = NSStatusItem.squareLength
+        }
         let menu = NSMenu()
         menu.delegate = self // refresh permission-dependent state on open
         menu.autoenablesItems = false // we manage enabled state (disabled header, gated capture)
@@ -214,6 +254,7 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         let history = NSMenuItem(title: "History", action: #selector(showCaptureHistory), keyEquivalent: "")
         history.target = self
         menu.addItem(history)
+        historyItem = history
 
         let settings = NSMenuItem(title: "Settings", action: #selector(showLibrarySettings), keyEquivalent: ",")
         settings.target = self
@@ -253,6 +294,45 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         menu.addItem(NSMenuItem(title: "Quit Lasso", action: #selector(NSApp.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu
         statusItem = item
+    }
+
+    private func scheduleStatusItemPlacementCheck() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.checkStatusItemPlacement()
+        }
+    }
+
+    private func checkStatusItemPlacement() {
+        guard let windowFrame = statusItem?.button?.window?.frame else {
+            isStatusItemMisplaced = true
+            FileHandle.standardError.write(Data(
+                "lasso: warning: the menu-bar status item has no window after placement\n".utf8))
+            return
+        }
+
+        guard let screen = NSScreen.screens.first(where: { $0.frame.intersects(windowFrame) }) else {
+            isStatusItemMisplaced = true
+            FileHandle.standardError.write(Data(
+                "lasso: warning: the menu-bar status item appears off the visible menu bar at \(windowFrame)\n".utf8))
+            return
+        }
+
+        let thickness = NSStatusBar.system.thickness
+        // Allow two menu-bar heights vertically for placement and display scaling variance.
+        let isNearTop = windowFrame.maxY >= screen.frame.maxY - (thickness * 2)
+        // Reserve the rightmost system region, where the clock and Control Center live.
+        let systemRegionWidth = max(CGFloat(96), thickness * 4)
+        let isWithinHorizontalArea = windowFrame.minX >= screen.frame.minX
+            && windowFrame.maxX <= screen.frame.maxX - systemRegionWidth
+
+        guard isNearTop && isWithinHorizontalArea else {
+            isStatusItemMisplaced = true
+            FileHandle.standardError.write(Data(
+                "lasso: warning: the menu-bar status item appears off the visible menu bar at \(windowFrame) on screen \(screen.frame)\n".utf8))
+            return
+        }
+
+        isStatusItemMisplaced = false
     }
 
     /// Opens the request channel and polls it on the main run loop. SQLite WAL
@@ -465,15 +545,24 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     }
 
     @objc private func showCaptureHistory() {
+        captureHistoryController().show()
+    }
+
+    @objc private func toggleCaptureHistory() {
+        captureHistoryController().toggle()
+    }
+
+    private func captureHistoryController() -> CaptureHistoryController {
+        if let captureHistory { return captureHistory }
         let detail = captureDetail ?? CaptureDetailController()
         captureDetail = detail
-        let history = captureHistory ?? CaptureHistoryController(
+        let history = CaptureHistoryController(
             detail: detail,
             openSettings: { [weak self] in self?.showLibrarySettings() },
             openExtensionSetup: { [weak self] in self?.showBrowserExtensionSetup() },
             startCapture: { [weak self] in self?.startCapture() })
         captureHistory = history
-        history.show()
+        return history
     }
 
     @objc private func showLibrarySettings() {
@@ -492,7 +581,13 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
 
     @objc private func openAccessibilitySettings() { Permissions.openAccessibilitySettings() }
 
-    @objc private func openSetup() { showOnboarding() }
+    @objc private func openSetup() {
+        // Let the status menu finish tracking before activating a new window.
+        // Presenting synchronously can make a correctly-created Setup window
+        // appear to do nothing because focus returns to the previous app as the
+        // menu closes.
+        DispatchQueue.main.async { [weak self] in self?.showOnboarding() }
+    }
 
     @objc private func revokeAllRelayPairings() {
         let alert = NSAlert()
@@ -561,6 +656,22 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         }
     }
 
+    private func activateHistoryHotkey() {
+        let chord = HotkeyChord.captureHistory
+        do {
+            historyHotkey = try GlobalHotkey(chord: chord) { [weak self] in
+                self?.toggleCaptureHistory()
+            }
+            historyItem?.keyEquivalent = chord.menuKeyEquivalent ?? ""
+            historyItem?.keyEquivalentModifierMask = chord.modifiers.appKitValue
+        } catch {
+            historyHotkey = nil
+            historyItem?.keyEquivalent = ""
+            FileHandle.standardError.write(Data(
+                "lasso: could not install History shortcut: \(error)\n".utf8))
+        }
+    }
+
     /// Registers the replacement before releasing the current registration, so
     /// a rejected chord cannot leave capture without its previous shortcut.
     private func installHotkey(_ chord: HotkeyChord) throws {
@@ -574,7 +685,7 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     }
 
     private func updateHotkey(to chord: HotkeyChord) -> Bool {
-        if let validationError = chord.validationError {
+        if let validationError = chord.captureShortcutValidationError {
             showHotkeyAlert(message: validationError.message)
             return false
         }
@@ -605,11 +716,15 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     /// pressing the current shortcut edits the field instead of starting capture.
     private func setHotkeyEditing(_ editing: Bool) {
         if editing {
+            historyHotkey = nil
             if hotkeyLifecycle.beginEditing() { hotkey = nil }
             return
         }
 
-        guard hotkeyLifecycle.endEditingNeedsRestore() else { return }
+        let end = hotkeyLifecycle.endEditing()
+        guard end.didFinishEditing else { return }
+        activateHistoryHotkey()
+        guard end.captureNeedsRestore else { return }
         let fallback = activeHotkey
         let candidate = pendingHotkey ?? fallback
         do {
@@ -661,6 +776,7 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         // before adding our capture overlay so it cannot resurface when the
         // overlay/annotation flow completes.
         captureDetail?.dismissForNewCapture()
+        captureHistory?.dismissForNewCapture()
         isCapturing = true
 
         let controller = OverlayController(screens: screens)
@@ -985,6 +1101,17 @@ final class ConductorApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         } else {
             button.toolTip = normalStatusTitle
         }
+    }
+}
+
+private extension HotkeyModifiers {
+    var appKitValue: NSEvent.ModifierFlags {
+        var value: NSEvent.ModifierFlags = []
+        if contains(.command) { value.insert(.command) }
+        if contains(.option) { value.insert(.option) }
+        if contains(.control) { value.insert(.control) }
+        if contains(.shift) { value.insert(.shift) }
+        return value
     }
 }
 #endif

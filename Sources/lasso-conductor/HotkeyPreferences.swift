@@ -14,7 +14,7 @@ enum HotkeyPreferences {
         let chord = HotkeyChord(
             keyCode: keyCode.uint32Value,
             modifiers: HotkeyModifiers(rawValue: modifiers.uint32Value))
-        return chord.validationError == nil ? chord : nil
+        return chord.captureShortcutValidationError == nil ? chord : nil
     }
 
     static func save(_ chord: HotkeyChord, to defaults: UserDefaults = .standard) {

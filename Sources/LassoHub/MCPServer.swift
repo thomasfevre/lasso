@@ -111,7 +111,7 @@ public struct MCPServer {
             return success(id, [
                 "protocolVersion": requested ?? Self.protocolVersion,
                 "capabilities": ["tools": [String: Any]()],
-                "serverInfo": ["name": "lasso-mcp", "version": "0.1.2"],
+                "serverInfo": ["name": "lasso-mcp", "version": "0.1.3"],
             ])
         case "notifications/initialized":
             return nil

@@ -7,6 +7,23 @@ final class HotkeyChordTests: XCTestCase {
         XCTAssertNil(HotkeyChord.defaultCapture.validationError)
     }
 
+    func testHistoryChordIsControlOptionH() {
+        XCTAssertEqual(HotkeyChord.captureHistory.description, "⌃⌥H")
+        XCTAssertEqual(HotkeyChord.captureHistory.menuKeyEquivalent, "h")
+    }
+
+    func testCaptureShortcutCannotReplaceTheHistoryShortcut() {
+        XCTAssertEqual(
+            HotkeyChord.captureHistory.captureShortcutValidationError,
+            .lassoReserved("⌃⌥H")
+        )
+        XCTAssertEqual(
+            HotkeyChord.captureHistory.captureShortcutValidationError?.message,
+            "⌃⌥H opens Capture History. Choose another shortcut."
+        )
+        XCTAssertNil(HotkeyChord.captureHistory.validationError)
+    }
+
     func testFunctionKeyAloneIsValid() {
         // F6 (key code 97) needs no modifier — a one-press global trigger.
         let chord = HotkeyChord(keyCode: 97, modifiers: [])

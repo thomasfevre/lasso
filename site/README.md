@@ -13,7 +13,7 @@ Then open <http://127.0.0.1:4174>.
 
 ## Release handoff
 
-All download buttons point to the stable `Lasso-macos.zip` asset on the latest
+All download buttons point to the stable `Lasso-macos.dmg` asset on the latest
 GitHub release. Publish that exact asset name with every release; the landing
 does not need an edit for a new version.
 

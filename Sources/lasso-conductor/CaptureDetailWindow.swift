@@ -6,6 +6,8 @@ import LassoConductorCore
 /// Read-only inspector for a persisted Capture. It intentionally has no editing
 /// affordances: a Capture is the immutable record created at annotation time.
 final class CaptureDetailController: NSObject, NSWindowDelegate {
+    var onLibraryChanged: (() -> Void)?
+
     private var window: NSWindow?
     private var canvas: CapturePreviewCanvas?
     private var titleLabel: NSTextField?
@@ -101,12 +103,14 @@ final class CaptureDetailController: NSObject, NSWindowDelegate {
         let backdrop = GlassBackdrop()
         panel.contentView = backdrop
 
-        let wordmark = label("Lasso", font: .systemFont(ofSize: 12, weight: .semibold), color: Glass.faint)
+        let brandIcon = LassoBrandIconView()
         let title = label("", font: Glass.Font.title(), color: Glass.ink)
         titleLabel = title
         let subtitle = label("", font: Glass.Font.caption(), color: Glass.muted)
         subtitleLabel = subtitle
-        let titleStack = stack([wordmark, title, subtitle], orientation: .vertical, spacing: Glass.Space.xs)
+        let titleCopy = stack([title, subtitle], orientation: .vertical, spacing: 2)
+        let titleStack = stack([brandIcon, titleCopy], orientation: .horizontal, spacing: Glass.Space.sm)
+        titleStack.alignment = .centerY
 
         let newer = LassoButton("", symbolName: "chevron.left", accessibilityLabel: "Newer capture",
                                 kind: .secondary) { [weak self] in self?.navigateNewer() }
@@ -343,6 +347,7 @@ final class CaptureDetailController: NSObject, NSWindowDelegate {
             let store = try Store(directory: Store.defaultDirectory(), retention: LibraryPreferences.retention)
             try store.setKept(capture.libraryState != .kept, id: currentID)
             show(captureID: currentID)
+            onLibraryChanged?()
         } catch { showError(error) }
     }
 
@@ -363,10 +368,14 @@ final class CaptureDetailController: NSObject, NSWindowDelegate {
                 else if result == .alertSecondButtonReturn { try store.permanentlyErase(id: currentID) }
                 else { return }
                 window?.close()
+                onLibraryChanged?()
             } catch {
                 do {
                     let reader = try Store(directory: Store.defaultDirectory(), access: .reader)
-                    if try reader.capture(id: currentID) == nil { window?.close() }
+                    if try reader.capture(id: currentID) == nil {
+                        window?.close()
+                        onLibraryChanged?()
+                    }
                 } catch { /* preserve the current window if authoritative state is unavailable */ }
                 showError(error)
             }
@@ -382,17 +391,8 @@ final class CaptureDetailController: NSObject, NSWindowDelegate {
         do {
             let store = try Store(directory: Store.defaultDirectory(), retention: LibraryPreferences.retention)
             try store.moveToTrash(id: currentID)
-            let undo = NSAlert()
-            undo.messageText = "Moved to Recently Deleted"
-            undo.informativeText = "You can restore this capture until the retention window ends."
-            undo.addButton(withTitle: "Undo")
-            undo.addButton(withTitle: "Done")
-            if undo.runModal() == .alertFirstButtonReturn {
-                try store.restore(id: currentID)
-                show(captureID: currentID)
-            } else {
-                window?.close()
-            }
+            window?.close()
+            onLibraryChanged?()
         } catch { showError(error) }
     }
 
@@ -412,6 +412,7 @@ final class CaptureDetailController: NSObject, NSWindowDelegate {
             let store = try Store(directory: Store.defaultDirectory(), retention: LibraryPreferences.retention)
             try store.updateTags(tags, id: currentID)
             show(captureID: currentID)
+            onLibraryChanged?()
         } catch { showError(error) }
     }
 

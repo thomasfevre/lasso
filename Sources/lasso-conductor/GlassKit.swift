@@ -97,6 +97,46 @@ enum Glass {
     }
 }
 
+/// The real Lasso application icon, reused as a compact brand mark in window
+/// headers. Packaged builds load the copied `.icns`; debug smoke builds fall
+/// back to the checked-in source asset so visual tests never show a generic
+/// executable icon.
+final class LassoBrandIconView: NSImageView {
+    init(size: CGFloat = 30) {
+        super.init(frame: .zero)
+        image = Self.appIcon
+        imageScaling = .scaleProportionallyUpOrDown
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        setAccessibilityLabel("Lasso")
+        widthAnchor.constraint(equalToConstant: size).isActive = true
+        heightAnchor.constraint(equalToConstant: size).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("unused") }
+
+    private static let appIcon: NSImage? = {
+        if let packaged = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let image = NSImage(contentsOf: packaged) {
+            image.isTemplate = false
+            return image
+        }
+#if DEBUG
+        let sourceRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let checkedIn = sourceRoot.appendingPathComponent("scripts/icon/AppIcon.icns")
+        if let image = NSImage(contentsOf: checkedIn) {
+            image.isTemplate = false
+            return image
+        }
+#endif
+        return NSApp.applicationIconImage
+    }()
+}
+
 /// A directional specular rim — the single biggest difference between cheap and
 /// convincing hand-rolled liquid glass. Real glass catches light on its top-
 /// leading edge and lets it fade around the curve; a flat uniform `borderColor`
@@ -341,7 +381,15 @@ final class LassoButton: NSButton {
         didSet {
             alphaValue = isEnabled ? 1 : 0.45
             needsDisplay = true
+            window?.invalidateCursorRects(for: self)
         }
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: isEnabled ? .pointingHand : .arrow)
     }
 
     func setSymbol(_ symbolName: String, accessibilityLabel: String) {
@@ -394,8 +442,16 @@ final class LassoButton: NSButton {
             rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
             owner: self))
     }
-    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        (isEnabled ? NSCursor.pointingHand : NSCursor.arrow).set()
+        needsDisplay = true
+    }
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        NSCursor.arrow.set()
+        needsDisplay = true
+    }
     override func mouseDown(with event: NSEvent) {
         pressed = true
         updatePressedPresentation()

@@ -83,7 +83,7 @@ final class LibrarySettingsController: NSObject, NSWindowDelegate {
         let backdrop = GlassBackdrop()
         panel.contentView = backdrop
 
-        let wordmark = label("Lasso", font: .systemFont(ofSize: 12, weight: .semibold), color: Glass.faint)
+        let brandIcon = LassoBrandIconView()
         let title = label("Settings", font: Glass.Font.heading(), color: Glass.ink)
         let history = LassoButton("", symbolName: "clock.arrow.circlepath", accessibilityLabel: "Open capture history", kind: .plain) {
             [weak self] in
@@ -91,7 +91,7 @@ final class LibrarySettingsController: NSObject, NSWindowDelegate {
             self?.window?.orderOut(nil)
             self?.openHistory()
         }
-        let header = row([wordmark, title, spacer(), history])
+        let header = row([brandIcon, title, spacer(), history])
 
         let captureTitle = label("CAPTURE", font: sectionFont(), color: Glass.faint)
         let shortcutSettings = HotkeySettingsRow(

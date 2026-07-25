@@ -2,6 +2,11 @@
 /// recorder owns the keyboard. The recorder must release the Carbon hotkey
 /// before listening so entering the current chord does not start a capture.
 public struct HotkeyRegistrationLifecycle: Sendable {
+    public struct EditingEnd: Sendable, Equatable {
+        public let didFinishEditing: Bool
+        public let captureNeedsRestore: Bool
+    }
+
     public private(set) var hasRegistration: Bool
     private var editingDepth = 0
     public var isEditing: Bool { editingDepth > 0 }
@@ -33,11 +38,19 @@ public struct HotkeyRegistrationLifecycle: Sendable {
         hasRegistration = true
     }
 
-    /// Returns true when editing ended without a successful replacement and the
-    /// caller must restore the previously active shortcut.
-    public mutating func endEditingNeedsRestore() -> Bool {
-        guard editingDepth > 0 else { return false }
+    /// Reports both whether the final recorder released the keyboard and
+    /// whether the capture registration still needs restoration. Other global
+    /// shortcuts can resume whenever `didFinishEditing` is true, even when a
+    /// replacement capture shortcut was installed during recording.
+    public mutating func endEditing() -> EditingEnd {
+        guard editingDepth > 0 else {
+            return EditingEnd(didFinishEditing: false, captureNeedsRestore: false)
+        }
         editingDepth -= 1
-        return editingDepth == 0 && !hasRegistration
+        let didFinishEditing = editingDepth == 0
+        return EditingEnd(
+            didFinishEditing: didFinishEditing,
+            captureNeedsRestore: didFinishEditing && !hasRegistration
+        )
     }
 }

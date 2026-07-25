@@ -32,6 +32,7 @@ public enum HotkeyValidationError: Error, Sendable, Equatable {
     case modifierOnly
     case unsupportedModifiers
     case systemReserved(String)
+    case lassoReserved(String)
 
     public var message: String {
         switch self {
@@ -43,6 +44,8 @@ public enum HotkeyValidationError: Error, Sendable, Equatable {
             return "The shortcut contains unsupported modifier keys."
         case .systemReserved(let shortcut):
             return "\(shortcut) is reserved by macOS. Choose another shortcut."
+        case .lassoReserved(let shortcut):
+            return "\(shortcut) opens Capture History. Choose another shortcut."
         }
     }
 }
@@ -63,6 +66,13 @@ public struct HotkeyChord: Sendable, Equatable, CustomStringConvertible {
     /// while remaining easy to trigger with one hand.
     public static let defaultCapture = HotkeyChord(
         keyCode: 49,
+        modifiers: [.control, .option])
+
+    /// A fixed companion shortcut that brings the Capture History window to
+    /// the front from any application. It stays separate from the user-defined
+    /// capture shortcut so the two actions can never become ambiguous.
+    public static let captureHistory = HotkeyChord(
+        keyCode: 4,
         modifiers: [.control, .option])
 
     public var validationError: HotkeyValidationError? {
@@ -93,9 +103,26 @@ public struct HotkeyChord: Sendable, Equatable, CustomStringConvertible {
         return nil
     }
 
+    /// Validation for the user-editable capture shortcut. The fixed History
+    /// shortcut is a valid global chord, but it cannot also be assigned to
+    /// Capture because the two actions would then compete for the same event.
+    public var captureShortcutValidationError: HotkeyValidationError? {
+        validationError ?? (self == Self.captureHistory ? .lassoReserved(description) : nil)
+    }
+
     public var description: String {
         guard let keyCode else { return modifiers.description }
         return modifiers.description + Self.keyName(for: keyCode)
+    }
+
+    /// AppKit menu items represent the key separately from its modifiers.
+    /// Derive that display value from the same chord used for Carbon so a menu
+    /// cannot drift from the registered global shortcut.
+    public var menuKeyEquivalent: String? {
+        guard let keyCode else { return nil }
+        let name = Self.keyName(for: keyCode)
+        guard name.count == 1 else { return nil }
+        return name.lowercased()
     }
 
     private static let modifierKeyCodes: Set<UInt32> = [
