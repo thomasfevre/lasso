@@ -30,6 +30,7 @@ enum LibraryPreferences {
 
 final class LibrarySettingsController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
+    private weak var feedbackButton: NSView?
     private var retentionPopup: NSPopUpButton?
     private var hotkeySettings: HotkeySettingsRow?
     private weak var storagePath: NSTextField?
@@ -61,7 +62,9 @@ final class LibrarySettingsController: NSObject, NSWindowDelegate {
         if window == nil { build() }
         hotkeySettings?.setChord(activeHotkey())
         selectCurrentRetention()
-        storagePath?.stringValue = Store.defaultDirectory().path
+        let storageDirectory = Store.defaultDirectory().path
+        storagePath?.stringValue = storageDirectory
+        storagePath?.toolTip = storageDirectory
         refreshCleanupControls()
         NSApp.activate(ignoringOtherApps: true)
         window?.center()
@@ -69,7 +72,7 @@ final class LibrarySettingsController: NSObject, NSWindowDelegate {
     }
 
     private func build() {
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 500),
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 720, height: 520),
                             styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
@@ -77,7 +80,7 @@ final class LibrarySettingsController: NSObject, NSWindowDelegate {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.appearance = NSAppearance(named: .darkAqua)
-        panel.minSize = NSSize(width: 700, height: 460)
+        panel.minSize = NSSize(width: 680, height: 500)
         panel.delegate = self
         window = panel
         let backdrop = GlassBackdrop()
@@ -91,7 +94,16 @@ final class LibrarySettingsController: NSObject, NSWindowDelegate {
             self?.window?.orderOut(nil)
             self?.openHistory()
         }
-        let header = row([brandIcon, title, spacer(), history])
+        let feedback = LassoButton(
+            "Feedback",
+            symbolName: "bubble.left.and.bubble.right",
+            accessibilityLabel: "Contact Thomas",
+            kind: .secondary
+        ) { [weak self] in
+            self?.showFeedbackMenu()
+        }
+        feedbackButton = feedback
+        let header = row([brandIcon, title, spacer(), feedback, history])
 
         let captureTitle = label("CAPTURE", font: sectionFont(), color: Glass.faint)
         let shortcutSettings = HotkeySettingsRow(
@@ -101,9 +113,10 @@ final class LibrarySettingsController: NSObject, NSWindowDelegate {
             onRecordingChanged: hotkeyEditingChanged
         )
         hotkeySettings = shortcutSettings
+        let historyShortcut = fixedHistoryShortcutRow()
         let permissionLabel = wrappingLabel("Screen Recording: \(Permissions.hasScreenRecording ? "Allowed" : "Needs permission") · Accessibility: \(Permissions.hasAccessibility ? "Allowed" : "Optional")")
         permissionLabel.textColor = Permissions.hasScreenRecording ? Glass.okGreen : Glass.amberHi
-        let captureCard = card([captureTitle, shortcutSettings, permissionLabel])
+        let captureCard = card([captureTitle, shortcutSettings, historyShortcut, permissionLabel])
 
         let libraryTitle = label("LIBRARY", font: sectionFont(), color: Glass.faint)
         let popup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -117,6 +130,9 @@ final class LibrarySettingsController: NSObject, NSWindowDelegate {
         let path = wrappingLabel(Store.defaultDirectory().path)
         path.font = Glass.Font.mono()
         path.textColor = Glass.muted
+        path.maximumNumberOfLines = 1
+        path.lineBreakMode = .byTruncatingMiddle
+        path.toolTip = Store.defaultDirectory().path
         storagePath = path
         let changeFolder = LassoButton("Change folder", kind: .plain) { [weak self] in self?.changeStorageLocation() }
         let storageRow = row([storageTitle, spacer(), changeFolder])
@@ -135,7 +151,9 @@ final class LibrarySettingsController: NSObject, NSWindowDelegate {
         let extensionSetup = LassoButton("Set up browser extension", kind: .secondary) { [weak self] in
             self?.openExtensionSetup()
         }
-        let extensionCard = card([row([extensionTitle, spacer(), extensionSetup]), extensionBody])
+        let extensionHeader = row([extensionTitle, spacer(), extensionSetup])
+        extensionHeader.alignment = .top
+        let extensionCard = card([extensionHeader, extensionBody])
 
         let clear = LassoButton("Clear Recents", kind: .secondary) { [weak self] in self?.clearRecents() }
         let emptyTrash = LassoButton("Empty Recently Deleted", kind: .destructive) { [weak self] in
@@ -156,12 +174,14 @@ final class LibrarySettingsController: NSObject, NSWindowDelegate {
             root.topAnchor.constraint(equalTo: backdrop.topAnchor, constant: 42),
             root.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor, constant: Glass.Space.lg),
             root.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor, constant: -Glass.Space.lg),
+            root.widthAnchor.constraint(equalToConstant: 720 - Glass.Space.lg * 2),
             root.bottomAnchor.constraint(lessThanOrEqualTo: backdrop.bottomAnchor, constant: -Glass.Space.lg),
             header.widthAnchor.constraint(equalTo: root.widthAnchor),
             columns.widthAnchor.constraint(equalTo: root.widthAnchor),
             extensionCard.widthAnchor.constraint(equalTo: root.widthAnchor),
             footer.widthAnchor.constraint(equalTo: root.widthAnchor),
             shortcutSettings.widthAnchor.constraint(equalTo: captureCard.widthAnchor, constant: -Glass.Space.lg * 2),
+            historyShortcut.widthAnchor.constraint(equalTo: shortcutSettings.widthAnchor),
         ])
     }
 
@@ -171,6 +191,34 @@ final class LibrarySettingsController: NSObject, NSWindowDelegate {
 
     func windowDidResignKey(_ notification: Notification) {
         hotkeySettings?.cancelRecording()
+    }
+
+    private func showFeedbackMenu() {
+        guard let feedbackButton else { return }
+        let menu = NSMenu(title: "Feedback")
+        menu.autoenablesItems = false
+        for destination in FeedbackDestination.allCases {
+            let item = NSMenuItem(
+                title: destination.title,
+                action: #selector(openFeedbackDestination(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = destination.url
+            item.image = NSImage(systemSymbolName: destination.symbolName, accessibilityDescription: nil)
+            item.isEnabled = true
+            menu.addItem(item)
+        }
+        menu.popUp(
+            positioning: nil,
+            at: NSPoint(x: 0, y: feedbackButton.bounds.minY - Glass.Space.xs),
+            in: feedbackButton
+        )
+    }
+
+    @objc private func openFeedbackDestination(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSWorkspace.shared.open(url)
     }
 
     @objc private func changeRetention() {
@@ -208,6 +256,7 @@ final class LibrarySettingsController: NSObject, NSWindowDelegate {
             try StoreLocationMigration.moveLibrary(from: source, to: destination)
             StoreLocationPreference.setConfiguredDirectory(destination)
             storagePath?.stringValue = destination.path
+            storagePath?.toolTip = destination.path
             didChangeStorageLocation()
         } catch {
             NSAlert(error: error).runModal()
@@ -286,6 +335,23 @@ final class LibrarySettingsController: NSObject, NSWindowDelegate {
         retentionPopup?.selectItem(at: index)
     }
 
+    private func fixedHistoryShortcutRow() -> NSView {
+        let title = label("History shortcut", font: Glass.Font.heading(), color: Glass.ink)
+        let detail = wrappingLabel("Fixed shortcut to show or hide Capture History from anywhere.")
+        detail.font = Glass.Font.caption()
+        detail.textColor = Glass.muted
+        let text = NSStackView(views: [title, detail])
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 2
+        text.translatesAutoresizingMaskIntoConstraints = false
+        text.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let shortcut = FixedShortcutBadge(chord: .captureHistory)
+        return row([text, spacer(), shortcut])
+    }
+
     private func card(_ views: [NSView]) -> GlassCard {
         let card = GlassCard()
         card.translatesAutoresizingMaskIntoConstraints = false
@@ -321,7 +387,9 @@ final class LibrarySettingsController: NSObject, NSWindowDelegate {
 
     private func wrappingLabel(_ text: String) -> NSTextField {
         let field = label(text, font: Glass.Font.body(), color: Glass.ink)
-        field.maximumNumberOfLines = 0; field.lineBreakMode = .byWordWrapping
+        field.maximumNumberOfLines = 0
+        field.lineBreakMode = .byWordWrapping
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return field
     }
 
@@ -330,5 +398,82 @@ final class LibrarySettingsController: NSObject, NSWindowDelegate {
     }
 
     private func sectionFont() -> NSFont { .systemFont(ofSize: 10, weight: .semibold) }
+}
+
+enum FeedbackDestination: CaseIterable {
+    case email
+    case linkedIn
+    case x
+
+    var title: String {
+        switch self {
+        case .email: return "Email Thomas"
+        case .linkedIn: return "LinkedIn"
+        case .x: return "X"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .email: return "envelope"
+        case .linkedIn: return "person.crop.circle"
+        case .x: return "at"
+        }
+    }
+
+    var url: URL {
+        switch self {
+        case .email:
+            var components = URLComponents()
+            components.scheme = "mailto"
+            components.path = "thomas.fevre@outlook.com"
+            components.queryItems = [URLQueryItem(name: "subject", value: "Lasso feedback")]
+            return components.url!
+        case .linkedIn:
+            return URL(string: "https://www.linkedin.com/in/thomas-fevre-6853b51a1/")!
+        case .x:
+            return URL(string: "https://x.com/finality")!
+        }
+    }
+}
+
+/// Passive counterpart to the editable capture recorder. It deliberately keeps
+/// the same dimensions and typography while avoiding button semantics, so the
+/// fixed History shortcut is discoverable without looking configurable.
+private final class FixedShortcutBadge: NSView {
+    override var intrinsicContentSize: NSSize { NSSize(width: 132, height: 36) }
+
+    init(chord: HotkeyChord) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 1
+        layer?.borderColor = NSColor(white: 1, alpha: 0.08).cgColor
+        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.035).cgColor
+
+        let value = NSTextField(labelWithString: chord.description)
+        value.font = .monospacedSystemFont(ofSize: 13, weight: .semibold)
+        value.textColor = Glass.muted
+        value.alignment = .center
+        value.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(value)
+
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel("History shortcut")
+        setAccessibilityValue(chord.description)
+        setAccessibilityHelp("Fixed shortcut to show or hide Capture History")
+
+        NSLayoutConstraint.activate([
+            value.centerXAnchor.constraint(equalTo: centerXAnchor),
+            value.centerYAnchor.constraint(equalTo: centerYAnchor),
+            widthAnchor.constraint(equalToConstant: 132),
+            heightAnchor.constraint(equalToConstant: 36),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("unused") }
 }
 #endif

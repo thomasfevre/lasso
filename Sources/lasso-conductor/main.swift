@@ -64,6 +64,13 @@ if ProcessInfo.processInfo.environment[ShortcutSettingsSmokeApp.environmentKey] 
     app.run()
     exit(0)
 }
+if ProcessInfo.processInfo.environment[AnnotationPromptSmokeApp.environmentKey] == "1" {
+    let smoke = AnnotationPromptSmokeApp()
+    app.delegate = smoke
+    app.setActivationPolicy(.regular)
+    app.run()
+    exit(0)
+}
 #endif
 let conductor = ConductorApp()
 app.delegate = conductor
